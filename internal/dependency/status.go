@@ -117,8 +117,11 @@ type Outcome struct {
 	Name        string   `json:"name"`
 	DisplayName string   `json:"display_name"`
 	Category    Category `json:"category"`
-	Status      Status   `json:"status"`
-	Action      Action   `json:"action"`
+	// Required mirrors the catalog: a required dependency that fails leaves
+	// the environment unready, an optional one only adds to the failures.
+	Required bool   `json:"required"`
+	Status   Status `json:"status"`
+	Action   Action `json:"action"`
 	// Version is the version observed after the run, never a guess.
 	Version string `json:"version,omitempty"`
 	// PreviousVersion is what was installed before an upgrade.

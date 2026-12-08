@@ -188,6 +188,12 @@ type Step struct {
 	// Checksum, when set, is the expected SHA-256 of the download. Resolvers
 	// usually supply this from vendor metadata instead.
 	Checksum string `json:"checksum,omitempty"`
+	// ChecksumURL names a checksum file the vendor publishes alongside the
+	// download, in sha256sum format or holding a single hash. "{url}" is
+	// replaced with the download URL, so "{url}.sha256" covers vendors that
+	// publish one checksum file per artefact. When it is set and cannot be
+	// fetched or does not match, the download is refused.
+	ChecksumURL string `json:"checksum_url,omitempty"`
 	// InstallDir is the directory under Bento's home where an archive is
 	// unpacked.
 	InstallDir string `json:"install_dir,omitempty"`
@@ -196,8 +202,15 @@ type Step struct {
 	InstallerArgs []string `json:"installer_args,omitempty"`
 
 	// Reason explains, for MethodManual, why no automated path exists. It is
-	// shown verbatim in the report.
+	// shown verbatim in the report. For a Deferred step it tells the user what
+	// to finish before running Bento again.
 	Reason string `json:"reason,omitempty"`
+	// Deferred marks a command that only starts an installation which then
+	// completes on its own, outside Bento — `xcode-select --install` opens a
+	// system dialog and returns at once. The dependency not being present
+	// immediately afterwards is expected and reported as skipped with Reason,
+	// rather than as a failure.
+	Deferred bool `json:"deferred,omitempty"`
 	// Elevate marks this individual step as needing elevated privileges.
 	Elevate bool `json:"elevate,omitempty"`
 }
@@ -265,7 +278,9 @@ type Component struct {
 type EnvVar struct {
 	Name string `json:"name"`
 	// Value supports ${HOME} and ${BENTO_HOME} placeholders, expanded at
-	// apply time against the detected system.
+	// apply time against the detected system. When FromCommand is also set,
+	// Value is a path suffix joined onto the command's output, which is how
+	// `brew --prefix openjdk@21` becomes a JAVA_HOME.
 	Value string `json:"value"`
 	// FromCommand, when set, derives the value from a command's output
 	// (GOROOT comes from `go env GOROOT`, never from a guess).
@@ -281,7 +296,9 @@ type EnvVar struct {
 type PathEntry struct {
 	// Path is the directory to add. When FromCommand is also set, Path is
 	// treated as a suffix appended to the command's output, which is how
-	// `brew --prefix openjdk` plus "bin" becomes a real PATH entry.
+	// `brew --prefix openjdk` plus "bin" becomes a real PATH entry. A literal
+	// path may contain "*" for a directory whose name carries a version, such
+	// as "${PROGRAMFILES}/PostgreSQL/*/bin"; the newest match is used.
 	Path string `json:"path"`
 	OS   string `json:"os,omitempty"`
 	// FromCommand derives the directory from a command's output.
@@ -293,6 +310,11 @@ type Service struct {
 	// Names maps OS to the service identifier used by that OS's service
 	// manager.
 	Names map[string]string `json:"names"`
+	// Aliases lists, per OS, other names the same service goes by on some
+	// of that OS's distributions: Redis is redis-server on Debian and Ubuntu
+	// but redis on Fedora and Arch. The first name the service manager
+	// knows is the one reported and started.
+	Aliases map[string][]string `json:"aliases,omitempty"`
 	// Required marks a service that a profile genuinely needs running. Only
 	// these are started automatically; everything else is installed and left
 	// alone, because starting databases without being asked is rude.
@@ -477,12 +499,18 @@ func (s Step) validate() error {
 		if s.URL == "" && s.Resolver == "" && len(s.URLs) == 0 {
 			return fmt.Errorf("%s step needs a url, urls or a resolver", s.Method)
 		}
+		if s.Resolver != "" && !KnownResolvers[s.Resolver] {
+			return fmt.Errorf("%s step names unknown resolver %q", s.Method, s.Resolver)
+		}
 		// Every download must be transport-secured; see the security policy in
 		// README. A plain-HTTP download would be a supply-chain hole.
 		for _, url := range append([]string{s.URL}, mapValues(s.URLs)...) {
 			if url != "" && !strings.HasPrefix(url, "https://") {
 				return fmt.Errorf("%s step url must be https, got %q", s.Method, url)
 			}
+		}
+		if s.ChecksumURL != "" && !strings.HasPrefix(s.ChecksumURL, "https://") && !strings.HasPrefix(s.ChecksumURL, "{url}") {
+			return fmt.Errorf("%s step checksum_url must be https, got %q", s.Method, s.ChecksumURL)
 		}
 	case MethodCommand:
 		if len(s.Command) == 0 {
@@ -519,6 +547,13 @@ func mapValues(m map[string]string) []string {
 }
 
 var validOS = map[string]bool{"windows": true, "linux": true, "darwin": true}
+
+// KnownResolvers is the set of built-in version resolvers a step may name. A
+// misspelt resolver is caught when the catalog loads, not when a user's
+// install reaches it.
+var KnownResolvers = map[string]bool{
+	"go_stable": true, "node_lts": true, "flutter_stable": true, "gradle_current": true,
+}
 
 func osDisplayName(os string) string {
 	switch os {
