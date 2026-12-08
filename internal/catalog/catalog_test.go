@@ -7,6 +7,7 @@ import (
 
 	"github.com/Aryan27-max/bento-box/internal/dependency"
 	"github.com/Aryan27-max/bento-box/internal/profiles"
+	"github.com/Aryan27-max/bento-box/internal/version"
 )
 
 // TestShippedCatalogIsValid runs the full validator against the catalog that
@@ -346,5 +347,28 @@ func TestProfileLookupAcceptsAliases(t *testing.T) {
 	}
 	if _, ok := catalog.Profiles().Lookup("nonsense"); ok {
 		t.Error("Lookup should reject an unknown profile")
+	}
+}
+
+// TestMySQLVersionIsReadFromEveryServer: Debian and Fedora install MariaDB,
+// whose client prints its protocol version (15.1) before the server's.
+// These are real `mysql --version` lines from each platform.
+func TestMySQLVersionIsReadFromEveryServer(t *testing.T) {
+	catalog, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	spec, _ := catalog.Lookup("mysql")
+	for output, want := range map[string]string{
+		"mysql  Ver 8.0.46-0ubuntu0.24.04.1 for Linux on aarch64 ((Ubuntu))":                                                  "8.0.46",
+		"mysql  Ver 15.1 Distrib 10.11.19-MariaDB, for debian-linux-gnu (aarch64) using  EditLine wrapper":                    "10.11.19",
+		"mysql from 11.8.9-MariaDB, client 15.2 for debian-linux-gnu (aarch64) using  EditLine wrapper":                       "11.8.9",
+		`C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe  Ver 8.4.3 for Win64 on x86_64 (MySQL Community Server - GPL)`: "8.4.3",
+		"mysql  Ver 9.5.0 for macos15.7 on arm64 (Homebrew)":                                                                  "9.5.0",
+	} {
+		got, err := version.Extract(output, spec.Verify.Pattern)
+		if err != nil || got.String() != want {
+			t.Errorf("%q gave %v (%v), want %s", output, got, err, want)
+		}
 	}
 }
