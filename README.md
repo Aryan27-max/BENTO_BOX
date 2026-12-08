@@ -9,7 +9,7 @@ piece actually works, and tells you exactly what happened.
 
 ```
 🍱  BENTO BOX
-Developer Environment Bootstrapper 0.1.0
+Developer Environment Bootstrapper 0.2.0
 
 Detected system
   OS:                  Windows 11
