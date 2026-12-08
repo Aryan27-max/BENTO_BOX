@@ -94,9 +94,14 @@ jobs:
           # Finder then opens the binary in TextEdit. The archives keep it.
           tar -tvzf dist/bento-linux-amd64.tar.gz | tee /dev/stderr | grep -q '^-rwxr-xr-x'
           zipinfo dist/bento-macos.zip | tee /dev/stderr | grep -q '^-rwxr-xr-x'
-          # One download for every Mac: Apple silicon and Intel.
-          unzip -p dist/bento-macos.zip bento | file - | tee /dev/stderr \
-            | grep -q 'Mach-O universal binary with 2 architectures: \[x86_64.*\[arm64'
+          # One download for every Mac: Apple silicon and Intel. How file
+          # lists the architectures varies between its versions.
+          macos=$(unzip -p dist/bento-macos.zip bento | file -)
+          echo "$macos"
+          case "$macos" in
+            *'universal binary with 2 architectures'*x86_64*arm64*) ;;
+            *) echo "::error::bento-macos.zip does not hold a universal binary"; exit 1 ;;
+          esac
           (cd dist && sha256sum -c checksums.txt)
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
