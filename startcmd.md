@@ -630,6 +630,13 @@ chmod +x ./bento-linux-amd64
 
 On an ARM64 machine, use `./bento-linux-arm64` in both commands instead.
 
+Run it as yourself, **not** with `sudo`. When an installation needs root,
+Bento asks for your sudo password once, before it starts, and keeps it valid
+for the whole run. Under `sudo`, everything Bento sets up per user — your
+shell configuration, toolchains, npm and pip packages — would land in root's
+home instead of yours. For a fully unattended run (`--yes` with no terminal),
+run `sudo -v` immediately beforehand.
+
 ### macOS
 
 macOS quarantines binaries downloaded from the internet. Clear the attribute
@@ -725,7 +732,7 @@ Every profile also inherits the core set. What each profile installs is in the
 | `-h, --help` | Show the help text |
 
 Exit codes: `0` success · `1` a dependency failed · `2` usage error ·
-`130` you cancelled.
+`130` you cancelled at a prompt or interrupted the run with Ctrl+C.
 
 ---
 
@@ -768,11 +775,29 @@ go test -cover ./...
 
 These are behind a build tag, so they are **not** part of `go test ./...`. They
 call the real vendor metadata endpoints (go.dev, nodejs.org,
-storage.googleapis.com) to catch a vendor changing their release format. They
-are read-only and install nothing.
+storage.googleapis.com, services.gradle.org) and fetch every checksum file the
+catalog names (rustup, Ollama), to catch a vendor changing their release
+format or moving an artefact. They are read-only and install nothing.
 
 ```bash
 go test -tags integration -v -run TestLive ./internal/installer/...
+```
+
+### End-to-end tests
+
+Also behind a build tag. They run the real installer — real downloads,
+checksum verification, extraction, shell configuration and verification — for
+Go, Node.js and Gradle from their official archives and pnpm through the npm
+that came with Node.js minutes earlier, then run Bento a second time and check
+it changes nothing. On Linux a second test installs the .NET SDK from
+Microsoft's archive, checked against its published SHA-512. Everything goes
+into a temporary home directory: no package manager is used and nothing is
+installed system-wide. They download a few hundred megabytes. Gradle is
+included only when a JDK is on PATH; .NET needs ICU, which desktop
+distributions include.
+
+```bash
+go test -tags e2e -v -run TestE2E ./internal/installer/...
 ```
 
 ### What CI runs
@@ -788,7 +813,8 @@ go test -race ./...
 ```
 
 Plus, on Ubuntu only, the formatting gate (`gofmt -l .` must print nothing),
-catalog validation, and a cross-compile of all six release targets.
+catalog validation, and a cross-compile of all six release targets; and, on
+Ubuntu and macOS, the integration and end-to-end tests above.
 
 ---
 
@@ -968,8 +994,8 @@ to be reverted where they were written.
 
 **Linux and macOS** — remove the block between the `# >>> bento box >>>` and
 `# <<< bento box <<<` markers in your shell configuration file (`.bashrc`,
-`.zshrc`, `config.fish` or `.profile`). Everything outside the markers is yours
-and was never touched.
+`.zshrc`, `config.fish` or `.profile`, or `.bash_profile` for bash on macOS).
+Everything outside the markers is yours and was never touched.
 
 **Windows** — edit the variables under `HKCU\Environment`, either with the
 Environment Variables dialog (search for "environment variables" in the Start

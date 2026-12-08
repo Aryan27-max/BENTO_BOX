@@ -151,7 +151,7 @@ bento --list                     # list the profiles
 | `-h, --help` | Show the help text |
 
 Exit codes: `0` success · `1` a dependency failed · `2` usage error ·
-`130` you cancelled.
+`130` you cancelled at a prompt or interrupted the run with Ctrl+C.
 
 Every command above works identically on Windows, Linux and macOS; only the
 way you invoke the binary differs by platform. See
@@ -187,7 +187,20 @@ those are reported as skipped with a reason and an official link.
 
 **One failure does not stop the run.** An unrelated dependency that fails is
 recorded and the run continues. Anything that depended on it is skipped with
-that reason rather than failing confusingly on its own.
+that reason rather than failing confusingly on its own. An optional tool that
+fails is listed as failed but does not stop the environment counting as ready;
+a required one does.
+
+**It asks for your password once.** On Linux, installs that need root go
+through sudo. Bento asks for your password a single time, in the open, before
+it starts, and keeps sudo's credentials fresh for the rest of the run, so a
+long build does not end in a failure because the password timed out. Run
+Bento as yourself, not under `sudo`: per-user tools and your shell
+configuration belong in your home, not root's.
+
+**Ctrl+C is safe.** The first Ctrl+C asks the step in progress to stop and
+gives it time to clean up, starts nothing new, and still writes the report,
+listing what was not attempted. A second Ctrl+C quits immediately.
 
 **It tells you the truth about your shell.** Environment changes are not
 visible to the terminal Bento is running in, and Bento says so instead of
@@ -203,14 +216,24 @@ In order of preference:
 2. The vendor's own release, downloaded over HTTPS and checksum-verified
 3. The language ecosystem's package manager — pip, npm, cargo
 
+The order is per dependency and lives in the catalog, so it can bend where a
+platform's packages are known to be too old: Debian and Ubuntu package Node.js
+18, below the supported minimum, so on those systems Bento uses the official
+Node.js LTS archive and keeps apt only as a fallback. Whatever the source, a
+version below the minimum is rejected and the next source tried.
+
 Bento never pipes a remote script into a shell. Where a vendor's documented
 install method is `curl … | sh` — rustup, Ollama, Foundry — Bento fetches the
-signed binary or builds from the official repository instead.
+vendor's own binary and checks it against the SHA-256 the vendor publishes, or
+builds from the official repository instead.
 
-Downloads are checksum-verified wherever the vendor publishes checksums, and
-Go, Node.js and Flutter releases are resolved from the vendors' own release
-metadata at install time, so there are no hardcoded version numbers to go
-stale.
+Downloads are checksum-verified wherever the vendor publishes checksums; when
+the catalog says a checksum exists and it cannot be fetched or does not match,
+the download is refused. Go, Node.js, Flutter and Gradle releases are resolved
+from the vendors' own release metadata at install time, so there are no
+hardcoded version numbers to go stale. Archives are unpacked with path and
+symlink checks, so an archive cannot write outside the directory it is
+unpacked into.
 
 ---
 
@@ -219,20 +242,26 @@ stale.
 | Platform | What Bento writes |
 | --- | --- |
 | Windows | `HKCU\Environment` via the registry API, then broadcasts `WM_SETTINGCHANGE`. Never `HKLM`, never `setx` (which truncates a long PATH). |
-| Linux, macOS | One clearly-marked block in your shell file (`.bashrc`, `.zshrc`, `config.fish` or `.profile`), regenerated from Bento's own state file so repeated runs converge instead of appending. |
+| Linux, macOS | One clearly-marked block in your shell file (`.bashrc`, `.zshrc`, `config.fish` or `.profile`; `.bash_profile` for bash on macOS, whose terminals start login shells), regenerated from Bento's own state file so repeated runs converge instead of appending. |
 
 Everything outside the markers is yours and is never touched:
 
 ```bash
 # >>> bento box >>>
 # Managed by Bento Box. Changes between these markers are regenerated.
-export GOPATH="/home/dev/go"
-case ":$PATH:" in *:"/home/dev/go/bin":*) ;; *) export PATH="/home/dev/go/bin":"$PATH" ;; esac
+export GOPATH='/home/dev/go'
+case ":$PATH:" in *:'/home/dev/go/bin':*) ;; *) export PATH='/home/dev/go/bin':"$PATH" ;; esac
 # <<< bento box <<<
 ```
 
-Values come from the tools themselves — `GOROOT` from `go env GOROOT`, never
-from a guess about where Go was installed.
+Values come from the tools themselves — `GOPATH` from `go env GOPATH`, never
+from a guess about where Go was installed — and are single-quoted, so the
+shell takes them literally. Bento deliberately does not set `GOROOT`: Go finds
+its own root, and a pinned one breaks Go as soon as an upgrade moves it.
+
+On Windows, Bento also re-reads PATH from the registry before checking what is
+installed and after each installer runs, because a running program never sees
+PATH changes made after it started.
 
 ---
 
@@ -539,14 +568,23 @@ This table is a reminder, not a substitute for the ordered steps above.
 
 The full command reference — release builds for every platform, integration
 tests, releasing, and where Bento writes on disk — is in
-[startcmd.md](startcmd.md). The engineering log is [works.md](works.md).
+[startcmd.md](startcmd.md).
 
 Unit tests never touch the real system: package managers, command execution
 and environment writes are all behind interfaces with mocks. Tests that hit
-the network are behind a build tag and are not part of `go test ./...`:
+the network are behind build tags and are not part of `go test ./...`:
 
 ```bash
+# Ask the real vendor endpoints whether their metadata and checksum files
+# still look the way Bento expects. Read-only.
 go test -tags integration -v -run TestLive ./internal/installer/...
+
+# Install Go, Node.js and Gradle for real from their official archives into a
+# temporary home directory, then pnpm through the npm that came with Node.js,
+# verify them in a fresh shell, and check a second run changes nothing. On
+# Linux, also install the .NET SDK from Microsoft's archive. Downloads a few
+# hundred megabytes; installs nothing system-wide.
+go test -tags e2e -v -run TestE2E ./internal/installer/...
 ```
 
 ---
@@ -555,13 +593,38 @@ go test -tags integration -v -run TestLive ./internal/installer/...
 
 Stated plainly, because the alternative is a README that lies:
 
-- **Real installations have been exercised primarily through the dry-run path
-  and mocked unit tests.** The full install path is implemented and tested
-  against fakes; it has not yet been run end to end on a clean machine of each
-  supported OS. CI covers building and testing, not provisioning.
-- Package identifiers for less common distributions (openSUSE, Arch) are the
-  most likely thing to be wrong. A wrong identifier surfaces as an honest
-  `FAILED` with the package manager's own message, not a silent skip.
+- **What has been run for real.** The `web` profile has been installed end to
+  end on fresh Ubuntu 24.04, Debian 12 and Fedora 45 systems (arm64, a normal
+  user whose sudo needs a password): one password prompt, every tool working
+  in a new terminal, and a second run that plans nothing. Every package name in the
+  catalog has been checked against the real package indexes of Debian 12 and
+  13, Ubuntu 22.04 and 24.04, Fedora, AlmaLinux 9, Arch, and openSUSE
+  Tumbleweed and Leap 15.6, and every Homebrew formula and cask against
+  Homebrew. The end-to-end tests above run in CI on Linux and macOS. The other
+  profiles have been planned on real machines but not installed end to end.
+- **Windows has not been run on a real machine.** It is built, vetted and
+  unit-tested on every change, and its winget identifiers have been checked
+  against the winget-pkgs repository, but the registry, PATH-refresh and winget
+  paths have only run against fakes. Treat Windows support as untested until
+  someone runs it.
+- Distributions rename packages between releases (Fedora 45 dropped
+  `java-21-openjdk`). The catalog lists fallbacks where they exist, and a
+  missing package surfaces as an honest `FAILED` with the package manager's
+  own message, never a silent skip.
+- On RHEL and its derivatives (AlmaLinux, Rocky), GitHub CLI and Docker are not
+  in the base repositories, so they fail until the vendors' repositories are
+  added.
+- On Linux, Bento does not add you to the `docker` group, because membership is
+  equivalent to root. Run `sudo usermod -aG docker $USER` and log in again to
+  use Docker without sudo.
+- Ollama's Linux release is a zstd-compressed tarball, which `tar` unpacks with
+  the `zstd` program. Most desktop distributions include it; where it is
+  missing, Bento says to install it.
+- openSUSE runs Redis as named instances (`redis@<name>`), so Bento reports
+  its service as not found there.
+- On Debian and Ubuntu, `~/.bashrc` stops early for shells that are not
+  interactive, before Bento's block at its end. New terminals get every tool;
+  commands run through `ssh host command`, cron or `bash -lc` do not.
 - Foundry is built from source with cargo on Windows and Linux, which is slow.
 - Kotlin on Windows, MongoDB on Linux, Compass on Linux and Swift outside
   macOS are reported as manual installs with an official link, because no
