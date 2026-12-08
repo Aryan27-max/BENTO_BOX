@@ -161,6 +161,12 @@ func (v *Verifier) verifyCommand(ctx context.Context, verification dependency.Ve
 	})
 	if err != nil {
 		result.Problem = err.Error()
+		if !run.TimedOut && ctx.Err() == nil {
+			// The program could not be started at all: built for another
+			// architecture, say, or not executable. Whatever its name, that
+			// is not a working installation.
+			result.Present = false
+		}
 		return result
 	}
 
@@ -183,13 +189,17 @@ func (v *Verifier) verifyCommand(ctx context.Context, verification dependency.Ve
 	// Python libraries are verified with `python -c "import torch"`: the
 	// interpreter always resolves, so only the exit code distinguishes an
 	// installed library from a missing one. A failing check with no version
-	// in its output means the dependency is absent.
-	if !run.Success() && parseErr != nil {
+	// in its output means the dependency is absent, and so does one where the
+	// program never really ran, whatever its output says.
+	if !run.Success() && (parseErr != nil || brokenExit(run.ExitCode)) {
 		result.Present = false
 		if output == "" {
 			result.Problem = fmt.Sprintf("%s exited with code %d", verification.Command, run.ExitCode)
 		} else {
-			result.Problem = fmt.Sprintf("%s failed: %s", verification.Command, firstLine(output))
+			// The dynamic loader starts its message with the program's full
+			// path, which would push the missing library out of view.
+			reason := strings.TrimPrefix(output, executable+": ")
+			result.Problem = fmt.Sprintf("%s failed: %s", verification.Command, firstLine(reason))
 		}
 		return result
 	}
@@ -223,11 +233,11 @@ func (v *Verifier) verifyComponents(ctx context.Context, verification dependency
 				// `cargo clippy --version` resolves cargo either way, so a
 				// missing clippy shows up as a failing exit code with no
 				// version — and must be reported as missing, not present.
-				if run.Success() || parseErr == nil {
+				if run.Success() || (parseErr == nil && !brokenExit(run.ExitCode)) {
 					status.Present = true
-				}
-				if parseErr == nil {
-					status.Version = parsed.String()
+					if parseErr == nil {
+						status.Version = parsed.String()
+					}
 				}
 			}
 		}
@@ -315,4 +325,14 @@ func firstLine(text string) string {
 		return line[:120] + "…"
 	}
 	return line
+}
+
+// brokenExit reports exit codes that say the program could not do its job
+// at all: 126 and 127 are what the dynamic loader and env exit with when a
+// binary cannot be executed or a library it needs is missing, and a negative
+// code is a process killed by a signal. Such messages tend to quote the
+// program's path, and .../node-v26.14.0-linux-arm64/bin/node holds a version
+// that must not be mistaken for the tool's own.
+func brokenExit(exitCode int) bool {
+	return exitCode == 126 || exitCode == 127 || exitCode < 0
 }

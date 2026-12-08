@@ -323,3 +323,59 @@ func TestPlatformVerificationOverride(t *testing.T) {
 		t.Errorf("windows override not used: %+v", result)
 	}
 }
+
+// TestToolThatCannotLoadItsLibrariesIsAbsent is Node.js's official build on a
+// minimal arm64 Linux without libatomic: the dynamic loader's message quotes
+// the binary's path, which holds a version, but node never ran. It used to be
+// reported as installed, at version "26.14.0-linux-arm64". The path is a
+// realistic length, long enough to push the library's name out of a
+// shortened message that kept it.
+func TestToolThatCannotLoadItsLibrariesIsAbsent(t *testing.T) {
+	const node = "/home/firstname.lastname/.bento/opt/node/node-v26.14.0-linux-arm64/bin/node"
+	runner := command.NewMock()
+	runner.AddPath("node", node)
+	runner.RespondFail(node+" --version", 127,
+		node+": error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory")
+
+	result := newVerifier(runner, "linux").Verify(context.Background(), cliSpec("node", "node", "--version"))
+	if result.Present {
+		t.Errorf("a node that cannot start was reported present at %q", result.VersionString())
+	}
+	if !strings.Contains(result.Problem, "libatomic.so.1") {
+		t.Errorf("problem = %q, want the loader's message", result.Problem)
+	}
+}
+
+// TestComponentThatCannotLoadItsLibrariesIsMissing: the same for a
+// component, whose path in a rustup toolchain holds a version too.
+func TestComponentThatCannotLoadItsLibrariesIsMissing(t *testing.T) {
+	const cargo = "/home/dev/.rustup/toolchains/1.85.0-aarch64-unknown-linux-gnu/bin/cargo"
+	runner := command.NewMock()
+	runner.AddPath("rustc", "/home/dev/.cargo/bin/rustc")
+	runner.AddPath("cargo", cargo)
+	runner.RespondOK("/home/dev/.cargo/bin/rustc --version", "rustc 1.85.0 (4d91de4e4 2025-02-17)")
+	runner.RespondFail(cargo+" --version", 127,
+		cargo+": error while loading shared libraries: libz.so.1: cannot open shared object file: No such file or directory")
+
+	spec := dependency.Spec{Name: "rust", Verify: dependency.Verification{
+		Command: "rustc", Args: []string{"--version"},
+		Components: []dependency.Component{{Name: "cargo", Command: "cargo", Args: []string{"--version"}}},
+	}}
+	result := newVerifier(runner, "linux").Verify(context.Background(), spec)
+	if missing := result.MissingComponents(); len(missing) != 1 || missing[0] != "cargo" {
+		t.Errorf("MissingComponents = %v, want [cargo]: it cannot start", missing)
+	}
+}
+
+// TestToolThatCannotStartIsAbsent: a binary built for another architecture
+// cannot even be started, and is not an installation either.
+func TestToolThatCannotStartIsAbsent(t *testing.T) {
+	runner := command.NewMock()
+	runner.Strict = true // nothing is registered, so every run fails to start
+	runner.AddPath("widget", "/usr/bin/widget")
+
+	result := newVerifier(runner, "linux").Verify(context.Background(), cliSpec("widget", "widget", "--version"))
+	if result.Present {
+		t.Errorf("a program that could not be started was reported present (%s)", result.Problem)
+	}
+}
