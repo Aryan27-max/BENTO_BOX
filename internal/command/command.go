@@ -44,7 +44,19 @@ type Spec struct {
 	// (probes, "is it installed?" checks) rather than an error condition. It is
 	// advisory metadata for the logger; Run reports the exit code either way.
 	AllowFailure bool
+	// Interactive connects the command to Bento's own terminal instead of
+	// capturing its output, for the rare command that must talk to the user
+	// directly — `sudo -v` asking for a password is the reason this exists.
+	// Nothing is captured, so Result.Stdout and Result.Stderr stay empty.
+	Interactive bool
 }
+
+// GracePeriod is how long a cancelled command is given to exit after being
+// asked to stop, before it is killed outright. A package manager interrupted
+// mid-transaction needs a moment to release its lock and leave its database
+// consistent; killing it instantly is how a machine ends up with a half
+// configured package.
+const GracePeriod = 15 * time.Second
 
 // String renders the invocation for logs. Arguments are shown space-separated;
 // this is a display form, not something that can be pasted into a shell safely.
@@ -100,6 +112,8 @@ type SystemRunner struct {
 	// Observer, when non-nil, is invoked after every command with the spec and
 	// its result. The logger uses this to record an audit trail.
 	Observer func(Spec, Result)
+	// GracePeriod overrides the package-level GracePeriod when non-zero.
+	GracePeriod time.Duration
 }
 
 // NewSystemRunner returns a Runner that executes commands on this machine.
@@ -117,17 +131,31 @@ func (r *SystemRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 	cmd := exec.CommandContext(ctx, spec.Name, spec.Args...)
 	cmd.Dir = spec.Dir
 	if len(spec.Env) > 0 {
+		// exec keeps the last value of a duplicated key (case-insensitively on
+		// Windows), so a PATH supplied here overrides the inherited one.
 		cmd.Env = append(os.Environ(), spec.Env...)
 	}
 	if spec.Stdin != "" {
 		cmd.Stdin = strings.NewReader(spec.Stdin)
 	}
+	// Cancellation asks the process to stop before forcing it, so that a
+	// package manager is not killed in the middle of writing its database.
+	cmd.Cancel = func() error { return interrupt(cmd.Process) }
+	cmd.WaitDelay = GracePeriod
+	if r.GracePeriod > 0 {
+		cmd.WaitDelay = r.GracePeriod
+	}
 
 	var stdout, stderr bytes.Buffer
-	if spec.Stream != nil {
+	switch {
+	case spec.Interactive:
+		cmd.Stdin = os.Stdin
+		cmd.Stdout = os.Stderr
+		cmd.Stderr = os.Stderr
+	case spec.Stream != nil:
 		cmd.Stdout = io.MultiWriter(&stdout, spec.Stream)
 		cmd.Stderr = io.MultiWriter(&stderr, spec.Stream)
-	} else {
+	default:
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 	}
@@ -141,9 +169,20 @@ func (r *SystemRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 		Duration: time.Since(start),
 	}
 
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && ctx.Err() == nil {
+		// The program exited, but something it started in the background is
+		// still holding its output open (a daemon, typically). Its own exit
+		// status is the answer; waiting for the background process would
+		// hang Bento indefinitely.
+		err = nil
+		if code := cmd.ProcessState.ExitCode(); code != 0 {
+			result.ExitCode = code
+		}
+	}
+
 	switch {
 	case err == nil:
-		result.ExitCode = 0
+		// ExitCode may already be set by the wait-delay case above.
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		result.TimedOut = true
 		result.ExitCode = -1
