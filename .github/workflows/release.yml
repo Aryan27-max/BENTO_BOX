@@ -27,7 +27,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25'
+          go-version: 'stable'
+          check-latest: true
       # Nothing ships without passing on every platform it claims to support.
       - run: go vet ./...
       - run: go test -race ./...
@@ -47,7 +48,8 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25'
+          go-version: 'stable'
+          check-latest: true
 
       # The version comes from a tag name or a manually typed input, so it is
       # passed through the environment and validated rather than pasted into

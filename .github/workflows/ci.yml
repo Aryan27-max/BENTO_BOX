@@ -27,7 +27,7 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25'
+          go-version: 'stable'
           check-latest: true
 
       - name: Download dependencies
@@ -55,7 +55,8 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25'
+          go-version: 'stable'
+          check-latest: true
 
       - name: gofmt
         run: |
@@ -65,6 +66,45 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+
+  # Go supports only its two newest releases with security fixes, so every
+  # other job uses the current stable release: binaries built with an
+  # unsupported toolchain would carry standard-library vulnerabilities fixed
+  # after it was retired. This job keeps the minimum in go.mod honest.
+  minimum-go:
+    name: Minimum Go version from go.mod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build and test with the declared minimum
+        run: |
+          go build ./...
+          go test ./...
+
+  vulnerabilities:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: 'stable'
+          check-latest: true
+
+      # Reports only vulnerabilities in code Bento actually calls, in its
+      # dependencies and in the standard library it is built with.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   catalog:
     name: Catalog validation
@@ -76,7 +116,8 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25'
+          go-version: 'stable'
+          check-latest: true
 
       # The dependency catalog is data, so it gets its own gate: an unknown
       # category, a dangling prerequisite or a plain-HTTP download must never
@@ -102,7 +143,8 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25'
+          go-version: 'stable'
+          check-latest: true
 
       # Vendors rename artefacts and move checksum files; mocked unit tests
       # cannot notice. These ask the real endpoints.
@@ -135,7 +177,8 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25'
+          go-version: 'stable'
+          check-latest: true
 
       # This is the step that keeps the core promise honest: the artefact is a
       # static binary a user can run without installing Go or anything else.
