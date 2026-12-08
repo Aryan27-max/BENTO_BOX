@@ -305,6 +305,8 @@ func (i *Installer) planOne(ctx context.Context, spec dependency.Spec) Item {
 // logic lives in data, not in Go control flow.
 func (i *Installer) selectStep(platform dependency.Platform) (*dependency.Step, string) {
 	var lastReason string
+	var managers []string // the package managers that were tried, in order
+	onlyManagers := true
 
 	for index := range platform.Install {
 		step := platform.Install[index]
@@ -313,8 +315,19 @@ func (i *Installer) selectStep(platform dependency.Platform) (*dependency.Step, 
 			return &step, ""
 		}
 		lastReason = reason
+		if step.Method == dependency.MethodPackageManager {
+			managers = append(managers, step.Manager)
+		} else {
+			onlyManagers = false
+		}
 	}
 
+	// Naming only the last manager tried ("zypper is not available") reads
+	// oddly on a machine that has none of them, such as Alpine.
+	if onlyManagers && len(managers) > 1 {
+		return nil, fmt.Sprintf("needs %s or %s, and this machine has none of them",
+			strings.Join(managers[:len(managers)-1], ", "), managers[len(managers)-1])
+	}
 	if lastReason == "" {
 		lastReason = "no installation method is available on this machine"
 	}

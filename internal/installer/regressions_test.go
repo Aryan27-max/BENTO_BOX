@@ -23,6 +23,7 @@ import (
 	"github.com/Aryan27-max/bento-box/internal/dependency"
 	"github.com/Aryan27-max/bento-box/internal/environment"
 	"github.com/Aryan27-max/bento-box/internal/paths"
+	"github.com/Aryan27-max/bento-box/internal/pkgmanager"
 	"github.com/Aryan27-max/bento-box/internal/verifier"
 )
 
@@ -695,5 +696,20 @@ func TestSHA512ChecksumFilesAreEnforced(t *testing.T) {
 		if !tc.accept && (err == nil || !strings.Contains(err.Error(), "checksum mismatch")) {
 			t.Errorf("a download not matching its SHA-512 was accepted (err = %v)", err)
 		}
+	}
+}
+
+// TestNoPackageManagerNamesEveryOneTried: on a machine with none of the
+// package managers a tool is packaged for (Alpine has apk), the plan said
+// "zypper is not available on this machine", naming only the last one.
+func TestNoPackageManagerNamesEveryOneTried(t *testing.T) {
+	installer := New(Options{Registry: pkgmanager.NewEmptyRegistry()})
+	_, reason := installer.selectStep(dependency.Platform{Install: []dependency.Step{
+		{Method: dependency.MethodPackageManager, Manager: "apt", Packages: []string{"git"}},
+		{Method: dependency.MethodPackageManager, Manager: "dnf", Packages: []string{"git"}},
+		{Method: dependency.MethodPackageManager, Manager: "zypper", Packages: []string{"git"}},
+	}})
+	if want := "needs apt, dnf or zypper, and this machine has none of them"; reason != want {
+		t.Errorf("reason = %q, want %q", reason, want)
 	}
 }
