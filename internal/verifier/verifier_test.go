@@ -104,7 +104,8 @@ func TestVerifyPresentButUnreadableVersionIsStillPresent(t *testing.T) {
 
 func TestVerifySkipVersionForToolsWithoutOne(t *testing.T) {
 	runner := command.NewMock()
-	runner.AddPath("xcode-select", "/usr/bin/xcode-select")
+	runner.AddPath("xcode-select", "/mock/xcode-select")
+	runner.RespondOK("/mock/xcode-select -p", "/Library/Developer/CommandLineTools")
 
 	spec := dependency.Spec{
 		Name:   "xcode-command-line-tools",
@@ -113,13 +114,50 @@ func TestVerifySkipVersionForToolsWithoutOne(t *testing.T) {
 	result := newVerifier(runner, "darwin").Verify(context.Background(), spec)
 
 	if !result.Present {
-		t.Error("expected the tool to be present")
+		t.Errorf("expected the tool to be present: %s", result.Problem)
 	}
 	if result.VersionKnown {
 		t.Error("a skip_version dependency must not report a version")
 	}
+}
+
+// TestSkipVersionStillRunsTheCheck: xcode-select exists on every Mac, and only
+// `xcode-select -p` succeeding proves the Command Line Tools are installed.
+// Resolving the executable alone reported them present on machines that did
+// not have them.
+func TestSkipVersionStillRunsTheCheck(t *testing.T) {
+	runner := command.NewMock()
+	runner.AddPath("xcode-select", "/mock/xcode-select")
+	runner.RespondFail("/mock/xcode-select -p", 2, "xcode-select: error: unable to get active developer directory")
+
+	spec := dependency.Spec{
+		Name:   "xcode-command-line-tools",
+		Verify: dependency.Verification{Command: "xcode-select", Args: []string{"-p"}, SkipVersion: true},
+	}
+	result := newVerifier(runner, "darwin").Verify(context.Background(), spec)
+
+	if result.Present {
+		t.Error("a failing check must mean absent, even without a version to read")
+	}
+}
+
+// TestSkipVersionWithoutArgsOnlyResolves keeps the cheap path for tools whose
+// presence on PATH is the whole check.
+func TestSkipVersionWithoutArgsOnlyResolves(t *testing.T) {
+	runner := command.NewMock()
+	runner.AddPath("widget", "/usr/bin/widget")
+
+	spec := dependency.Spec{
+		Name:   "widget",
+		Verify: dependency.Verification{Command: "widget", SkipVersion: true},
+	}
+	result := newVerifier(runner, "linux").Verify(context.Background(), spec)
+
+	if !result.Present {
+		t.Error("expected the tool to be present")
+	}
 	if len(runner.Calls) != 0 {
-		t.Error("skip_version should not need to run the tool")
+		t.Error("with no arguments there is nothing to run")
 	}
 }
 

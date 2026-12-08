@@ -33,22 +33,28 @@ func (a *Apt) Refresh(ctx context.Context) error {
 		return nil
 	}
 	a.refreshed = true
-	_, err := a.run(ctx, "apt-get", []string{"update"}, true)
+	_, err := a.runWithEnv(ctx, "apt-get", append([]string{"update"}, aptLockWait...), true)
 	return err
 }
 
 // aptEnv keeps apt from opening interactive configuration dialogs.
 var aptEnv = []string{"DEBIAN_FRONTEND=noninteractive"}
 
+// aptLockWait makes apt wait for the package database lock instead of
+// failing at once. A freshly booted Ubuntu machine is usually running
+// unattended-upgrades, which holds that lock for minutes — precisely when
+// someone runs a setup tool like Bento.
+var aptLockWait = []string{"-o", "DPkg::Lock::Timeout=600"}
+
 // Install implements Manager.
 func (a *Apt) Install(ctx context.Context, request Request) (Result, error) {
-	args := append([]string{"install", "-y", "--no-install-recommends"}, request.ExtraArgs...)
+	args := append(append([]string{"install", "-y", "--no-install-recommends"}, aptLockWait...), request.ExtraArgs...)
 	return a.runWithEnv(ctx, "apt-get", append(args, request.Packages...), request.Elevate)
 }
 
 // Upgrade implements Manager.
 func (a *Apt) Upgrade(ctx context.Context, request Request) (Result, error) {
-	args := append([]string{"install", "-y", "--only-upgrade"}, request.ExtraArgs...)
+	args := append(append([]string{"install", "-y", "--only-upgrade"}, aptLockWait...), request.ExtraArgs...)
 	return a.runWithEnv(ctx, "apt-get", append(args, request.Packages...), request.Elevate)
 }
 
@@ -81,7 +87,7 @@ func (a *Apt) Version(ctx context.Context, pkg string) string {
 // the downloaded package's dependencies from the archive, which `dpkg -i`
 // cannot do.
 func (a *Apt) InstallLocal(ctx context.Context, path string, elevate bool) (Result, error) {
-	return a.runWithEnv(ctx, "apt-get", []string{"install", "-y", localPath(path)}, elevate)
+	return a.runWithEnv(ctx, "apt-get", append(append([]string{"install", "-y"}, aptLockWait...), localPath(path)), elevate)
 }
 
 // --- dnf (Fedora, RHEL and derivatives) ----------------------------------

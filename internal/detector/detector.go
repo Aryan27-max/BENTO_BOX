@@ -386,7 +386,14 @@ func (d *Detector) detectShell(home string) Shell {
 	if name == "." || name == "/" || name == "" {
 		name = ""
 	}
-	return Shell{Name: name, Path: path, ConfigFile: ShellConfigFile(name, home)}
+	config := ShellConfigFile(name, home)
+	if d.GOOS == "darwin" && name == "bash" && home != "" {
+		// Terminal and iTerm open login shells, and a login bash reads
+		// ~/.bash_profile, never ~/.bashrc. Writing .bashrc on a Mac would
+		// leave every new terminal without the changes.
+		config = filepath.Join(home, ".bash_profile")
+	}
+	return Shell{Name: name, Path: path, ConfigFile: config}
 }
 
 // ShellConfigFile returns the file Bento appends its managed environment block

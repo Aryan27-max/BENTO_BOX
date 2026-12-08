@@ -34,14 +34,19 @@ func (b *Brew) Refresh(ctx context.Context) error {
 	return err
 }
 
+// brewEnv stops Homebrew from re-running `brew update` before every single
+// install — Refresh has already done it once for this run — and from
+// prompting about analytics or hints in output nobody is watching.
+var brewEnv = []string{"HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1"}
+
 // Install implements Manager.
 func (b *Brew) Install(ctx context.Context, request Request) (Result, error) {
-	return b.run(ctx, "brew", b.args("install", request), false)
+	return b.runEnv(ctx, "brew", b.args("install", request), false, brewEnv)
 }
 
 // Upgrade implements Manager.
 func (b *Brew) Upgrade(ctx context.Context, request Request) (Result, error) {
-	return b.run(ctx, "brew", b.args("upgrade", request), false)
+	return b.runEnv(ctx, "brew", b.args("upgrade", request), false, brewEnv)
 }
 
 func (b *Brew) args(verb string, request Request) []string {

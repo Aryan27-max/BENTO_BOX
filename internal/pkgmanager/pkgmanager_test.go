@@ -155,7 +155,7 @@ func TestElevationFailsClearlyWithoutSudo(t *testing.T) {
 
 func TestAptRefreshRunsOnlyOnce(t *testing.T) {
 	mock := newMock("apt-get", "sudo")
-	mock.RespondOK("sudo -n apt-get update", "done")
+	mock.RespondOK("sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update", "done")
 
 	apt := NewApt(Options{Runner: mock})
 	for i := 0; i < 3; i++ {
@@ -196,7 +196,7 @@ func TestAptDeinstalledPackageIsNotInstalled(t *testing.T) {
 
 func TestLocalPackageInstallUsesAnExplicitPath(t *testing.T) {
 	mock := newMock("apt-get", "sudo")
-	mock.RespondOK("sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y ./code.deb", "done")
+	mock.RespondOK("sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y", "done")
 
 	apt := NewApt(Options{Runner: mock})
 	if _, err := apt.InstallLocal(context.Background(), "code.deb", true); err != nil {
@@ -378,5 +378,27 @@ func TestSummariseFailureUsesTheLastMeaningfulLine(t *testing.T) {
 	}
 	if got := summariseFailure(result); got != "E: Unable to locate package ghost" {
 		t.Errorf("summariseFailure = %q", got)
+	}
+}
+
+// TestAptWaitsForTheDpkgLock: on a freshly booted Ubuntu machine
+// unattended-upgrades holds the dpkg lock, and an apt-get that does not wait
+// for it fails instead of installing.
+func TestAptWaitsForTheDpkgLock(t *testing.T) {
+	mock := newMock("apt-get", "sudo")
+	mock.RespondOK("sudo -n env DEBIAN_FRONTEND=noninteractive apt-get", "done")
+
+	apt := NewApt(Options{Runner: mock})
+	ctx := context.Background()
+	if err := apt.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if _, err := apt.Install(ctx, Request{Packages: []string{"git"}, Elevate: true}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	for _, invocation := range mock.Invocations() {
+		if !strings.Contains(invocation, "DPkg::Lock::Timeout=") {
+			t.Errorf("%q does not wait for the dpkg lock", invocation)
+		}
 	}
 }

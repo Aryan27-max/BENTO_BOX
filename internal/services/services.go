@@ -45,8 +45,23 @@ func (m *Manager) Status(ctx context.Context, service *dependency.Service) *depe
 		status.State = dependency.ServiceUnmanaged
 		return status
 	}
-	status.State = m.observe(ctx, name)
+	status.Name, status.State = m.resolve(ctx, service, name)
 	return status
+}
+
+// resolve finds the name a service goes by on this machine, trying its
+// aliases when the primary name is unknown, and reports its state.
+func (m *Manager) resolve(ctx context.Context, service *dependency.Service, name string) (string, dependency.ServiceState) {
+	state := m.observe(ctx, name)
+	if state != dependency.ServiceNotFound {
+		return name, state
+	}
+	for _, alias := range service.Aliases[m.OS] {
+		if aliasState := m.observe(ctx, alias); aliasState != dependency.ServiceNotFound {
+			return alias, aliasState
+		}
+	}
+	return name, state
 }
 
 func (m *Manager) observe(ctx context.Context, name string) dependency.ServiceState {
@@ -88,6 +103,15 @@ func (m *Manager) observeSystemd(ctx context.Context, name string) dependency.Se
 		// all; "unknown" is the truthful answer, not "stopped".
 		return dependency.ServiceUnknown
 	}
+	// Current systemd answers "inactive" for a unit that does not exist, so
+	// whether it exists has to be asked separately.
+	loaded, err := m.Runner.Run(ctx, command.Spec{
+		Name: "systemctl", Args: []string{"show", "--property=LoadState", "--value", name}, AllowFailure: true,
+	})
+	if err == nil && strings.TrimSpace(loaded.Stdout) == "not-found" {
+		return dependency.ServiceNotFound
+	}
+
 	result, err := m.Runner.Run(ctx, command.Spec{
 		Name: "systemctl", Args: []string{"is-active", name}, AllowFailure: true,
 	})
@@ -116,7 +140,7 @@ func (m *Manager) observeLaunchd(ctx context.Context, name string) dependency.Se
 		if err == nil && result.Success() {
 			for _, line := range strings.Split(result.Stdout, "\n") {
 				fields := strings.Fields(line)
-				if len(fields) < 2 || fields[0] != name {
+				if len(fields) < 2 || !sameBrewService(fields[0], name) {
 					continue
 				}
 				switch fields[1] {
@@ -148,8 +172,9 @@ func (m *Manager) Start(ctx context.Context, service *dependency.Service) (depen
 	if service.Manual {
 		return dependency.ServiceUnmanaged, nil
 	}
+	name, observed := m.resolve(ctx, service, name)
 	if m.DryRun {
-		return m.observe(ctx, name), nil
+		return observed, nil
 	}
 
 	var spec command.Spec
@@ -181,4 +206,14 @@ func (m *Manager) Start(ctx context.Context, service *dependency.Service) (depen
 		return dependency.ServiceStartFailed, fmt.Errorf("%s exited with code %d", spec.String(), result.ExitCode)
 	}
 	return m.observe(ctx, name), nil
+}
+
+// sameBrewService matches a service name against a `brew services` row.
+// Homebrew names versioned formulae "postgresql@17", and a machine has
+// whichever version was installed, so "postgresql" matches any of them.
+func sameBrewService(listed, name string) bool {
+	if listed == name {
+		return true
+	}
+	return !strings.Contains(name, "@") && strings.HasPrefix(listed, name+"@")
 }

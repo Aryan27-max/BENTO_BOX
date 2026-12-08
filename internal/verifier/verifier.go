@@ -150,7 +150,8 @@ func (v *Verifier) verifyCommand(ctx context.Context, verification dependency.Ve
 	}
 
 	result := Result{Present: true, Location: executable}
-	if verification.SkipVersion {
+	if verification.SkipVersion && len(verification.Args) == 0 {
+		// Nothing to run: finding the executable is the whole check.
 		return result
 	}
 
@@ -165,6 +166,17 @@ func (v *Verifier) verifyCommand(ctx context.Context, verification dependency.Ve
 
 	output := run.Output()
 	result.RawOutput = output
+
+	if verification.SkipVersion {
+		// No version to read, but the command still has to work: `xcode-select
+		// -p` exists on every Mac and only succeeds once the tools are there.
+		if !run.Success() {
+			result.Present = false
+			result.Problem = fmt.Sprintf("%s %s exited with code %d", verification.Command, strings.Join(verification.Args, " "), run.ExitCode)
+		}
+		return result
+	}
+
 	parsed, parseErr := version.Extract(output, verification.Pattern)
 
 	// Resolving the executable is not proof that the dependency is there.
@@ -224,13 +236,38 @@ func (v *Verifier) verifyComponents(ctx context.Context, verification dependency
 	return statuses
 }
 
-// resolve finds an executable, looking first on the inherited PATH and then in
-// the directories Bento has added during this run.
+// resolve finds an executable in the inherited PATH and in the directories
+// Bento manages.
+//
+// On Linux and macOS Bento's directories are searched first, because that is
+// the order the user's shell will see: the managed shell block prepends them
+// to PATH. Checking the inherited PATH first would verify the wrong program —
+// a distribution's years-old Node.js instead of the LTS Bento just unpacked,
+// or macOS's /usr/bin/java stub instead of the Homebrew JDK. On Windows the
+// user environment appends Bento's directories, so the inherited PATH wins
+// there, just as it will in a new terminal.
 func (v *Verifier) resolve(name string) (string, bool) {
+	if v.OS == "windows" {
+		if path, err := v.Runner.LookPath(name); err == nil {
+			return path, true
+		}
+		return v.resolveExtra(name)
+	}
+
+	if path, ok := v.resolveExtra(name); ok {
+		return path, true
+	}
 	if path, err := v.Runner.LookPath(name); err == nil {
 		return path, true
 	}
+	return "", false
+}
 
+func (v *Verifier) resolveExtra(name string) (string, bool) {
+	if strings.ContainsAny(name, `/\`) {
+		// An absolute or relative path names one specific file.
+		return "", false
+	}
 	exists := v.Exists
 	if exists == nil {
 		exists = pathExists

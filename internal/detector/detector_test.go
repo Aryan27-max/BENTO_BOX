@@ -361,3 +361,23 @@ func TestSummaryMentionsWhatWasDetected(t *testing.T) {
 		}
 	}
 }
+
+// TestBashOnMacOSUsesBashProfile: macOS terminals start login shells, which
+// read ~/.bash_profile and never ~/.bashrc.
+func TestBashOnMacOSUsesBashProfile(t *testing.T) {
+	for _, tc := range []struct{ goos, want string }{
+		{"darwin", filepath.Join("/home/dev", ".bash_profile")},
+		{"linux", filepath.Join("/home/dev", ".bashrc")},
+	} {
+		detector := newTestDetector(tc.goos, "amd64", command.NewMock())
+		detector.Getenv = func(name string) string {
+			if name == "SHELL" {
+				return "/bin/bash"
+			}
+			return ""
+		}
+		if got := detector.detectShell("/home/dev").ConfigFile; got != tc.want {
+			t.Errorf("%s: config file = %q, want %q", tc.goos, got, tc.want)
+		}
+	}
+}

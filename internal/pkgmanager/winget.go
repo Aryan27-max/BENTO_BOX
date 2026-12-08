@@ -72,7 +72,7 @@ func (w *Winget) each(ctx context.Context, verb string, request Request) (Result
 
 // IsInstalled implements Manager.
 func (w *Winget) IsInstalled(ctx context.Context, pkg string) bool {
-	result := w.query(ctx, "winget", "list", "--id", pkg, "--exact", "--disable-interactivity")
+	result := w.query(ctx, "winget", "list", "--id", pkg, "--exact", "--accept-source-agreements", "--disable-interactivity")
 	if !result.Success() {
 		return false
 	}
@@ -83,7 +83,7 @@ func (w *Winget) IsInstalled(ctx context.Context, pkg string) bool {
 // Version implements Manager. winget's list output is a fixed-width table, so
 // the version is the last column of the row naming the package.
 func (w *Winget) Version(ctx context.Context, pkg string) string {
-	result := w.query(ctx, "winget", "list", "--id", pkg, "--exact", "--disable-interactivity")
+	result := w.query(ctx, "winget", "list", "--id", pkg, "--exact", "--accept-source-agreements", "--disable-interactivity")
 	if !result.Success() {
 		return ""
 	}

@@ -174,3 +174,90 @@ func TestDryRunNeverStartsAnything(t *testing.T) {
 		t.Error("dry run must not start a service")
 	}
 }
+
+// TestBrewServiceMatchesTheInstalledVersion: Homebrew names services after
+// versioned formulae, so "postgresql" has to find "postgresql@18".
+func TestBrewServiceMatchesTheInstalledVersion(t *testing.T) {
+	runner := command.NewMock()
+	runner.RespondOK("brew services list", "Name          Status  User File\npostgresql@18 started dev  ~/Library/LaunchAgents/homebrew.mxcl.postgresql@18.plist\n")
+
+	manager := New(runner, "darwin", false)
+	status := manager.Status(context.Background(), &dependency.Service{Names: map[string]string{"darwin": "postgresql"}})
+	if status == nil || status.State != dependency.ServiceRunning {
+		t.Fatalf("status = %+v, want RUNNING", status)
+	}
+
+	// An explicitly versioned name only matches itself.
+	status = manager.Status(context.Background(), &dependency.Service{Names: map[string]string{"darwin": "postgresql@17"}})
+	if status == nil || status.State != dependency.ServiceNotFound {
+		t.Fatalf("status = %+v, want NOT_FOUND", status)
+	}
+}
+
+func redis() *dependency.Service {
+	return &dependency.Service{
+		Names:   map[string]string{"linux": "redis-server"},
+		Aliases: map[string][]string{"linux": {"redis"}},
+	}
+}
+
+// TestServiceGoesByItsDistributionsName: Redis is redis-server on Debian and
+// Ubuntu but redis on Fedora and Arch. Current systemd says "inactive" for a
+// unit that does not exist, so without checking the unit is there a running
+// Redis was reported as stopped.
+func TestServiceGoesByItsDistributionsName(t *testing.T) {
+	runner := command.NewMock()
+	runner.AddPath("systemctl", "/usr/bin/systemctl")
+	runner.Respond("systemctl show --property=LoadState --value redis-server", command.Result{Stdout: "not-found\n"})
+	runner.Respond("systemctl is-active redis-server", command.Result{Stdout: "inactive\n", ExitCode: 3})
+	runner.Respond("systemctl show --property=LoadState --value redis", command.Result{Stdout: "loaded\n"})
+	runner.Respond("systemctl is-active redis", command.Result{Stdout: "active\n"})
+
+	status := New(runner, "linux", false).Status(context.Background(), redis())
+	if status.Name != "redis" || status.State != dependency.ServiceRunning {
+		t.Errorf("status = %s %s, want redis running", status.Name, status.State)
+	}
+}
+
+func TestServiceKeepsItsOwnNameWhenItExists(t *testing.T) {
+	runner := command.NewMock()
+	runner.AddPath("systemctl", "/usr/bin/systemctl")
+	runner.Respond("systemctl show --property=LoadState --value redis-server", command.Result{Stdout: "loaded\n"})
+	runner.Respond("systemctl is-active redis-server", command.Result{Stdout: "inactive\n", ExitCode: 3})
+
+	status := New(runner, "linux", false).Status(context.Background(), redis())
+	if status.Name != "redis-server" || status.State != dependency.ServiceStopped {
+		t.Errorf("status = %s %s, want redis-server stopped", status.Name, status.State)
+	}
+}
+
+func TestMissingServiceUnderEveryNameIsNotFound(t *testing.T) {
+	runner := command.NewMock()
+	runner.AddPath("systemctl", "/usr/bin/systemctl")
+	for _, name := range []string{"redis-server", "redis"} {
+		runner.Respond("systemctl show --property=LoadState --value "+name, command.Result{Stdout: "not-found\n"})
+		runner.Respond("systemctl is-active "+name, command.Result{Stdout: "inactive\n", ExitCode: 3})
+	}
+
+	status := New(runner, "linux", false).Status(context.Background(), redis())
+	if status.Name != "redis-server" || status.State != dependency.ServiceNotFound {
+		t.Errorf("status = %s %s, want redis-server not found", status.Name, status.State)
+	}
+}
+
+func TestStartUsesTheNameTheServiceGoesBy(t *testing.T) {
+	runner := command.NewMock()
+	runner.AddPath("systemctl", "/usr/bin/systemctl")
+	runner.Respond("systemctl show --property=LoadState --value redis-server", command.Result{Stdout: "not-found\n"})
+	runner.Respond("systemctl show --property=LoadState --value redis", command.Result{Stdout: "loaded\n"})
+	runner.Respond("systemctl is-active redis", command.Result{Stdout: "active\n"})
+	runner.RespondOK("systemctl start redis", "")
+
+	manager := New(runner, "linux", true)
+	if _, err := manager.Start(context.Background(), redis()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !runner.Ran("systemctl start redis") || runner.Ran("systemctl start redis-server") {
+		t.Errorf("started the wrong unit: %v", runner.Invocations())
+	}
+}
