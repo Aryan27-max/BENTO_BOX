@@ -9,6 +9,7 @@ import (
 	"github.com/Aryan27-max/bento-box/internal/command"
 	"github.com/Aryan27-max/bento-box/internal/dependency"
 	"github.com/Aryan27-max/bento-box/internal/paths"
+	"github.com/Aryan27-max/bento-box/internal/version"
 )
 
 // Applier turns the environment declarations in a dependency definition into
@@ -81,6 +82,13 @@ func (a *Applier) applyPath(ctx context.Context, entry dependency.PathEntry) Cha
 		if strings.Contains(directory, "${") {
 			return Change{Kind: ChangePath, Value: directory, Reason: "contains an unresolved placeholder"}
 		}
+		if strings.Contains(directory, "*") {
+			match, ok := newestMatch(directory)
+			if !ok {
+				return Change{Kind: ChangePath, Value: directory, Reason: "skipped because no matching directory exists"}
+			}
+			directory = match
+		}
 		// A literal directory that does not exist is not put on PATH. A
 		// directory reported by the tool itself is trusted, because the tool
 		// knows where it lives even when the directory is created on demand.
@@ -94,7 +102,15 @@ func (a *Applier) applyPath(ctx context.Context, entry dependency.PathEntry) Cha
 
 func (a *Applier) resolveValue(ctx context.Context, literal string, fromCommand []string) (string, bool) {
 	if len(fromCommand) > 0 {
-		return a.runForValue(ctx, fromCommand)
+		base, ok := a.runForValue(ctx, fromCommand)
+		if !ok || literal == "" {
+			return base, ok
+		}
+		suffix := paths.Expand(literal, a.lookup())
+		if strings.Contains(suffix, "${") {
+			return "", false
+		}
+		return filepath.Join(base, suffix), true
 	}
 	value := paths.Expand(literal, a.lookup())
 	if value == "" || strings.Contains(value, "${") {
@@ -176,4 +192,64 @@ func (a *Applier) exists(path string) bool {
 	}
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// newestMatch expands a wildcard directory and picks the match with the
+// highest version, so "PostgreSQL/*/bin" chooses 17 over 16 and 10 over 9.
+func newestMatch(pattern string) (string, bool) {
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return "", false
+	}
+	best := ""
+	for _, match := range matches {
+		if info, err := os.Stat(match); err != nil || !info.IsDir() {
+			continue
+		}
+		if best == "" || newerPath(match, best) {
+			best = match
+		}
+	}
+	return best, best != ""
+}
+
+func newerPath(candidate, current string) bool {
+	// Only the part that differs says anything about the version: both paths
+	// share "C:\Program Files (x86)\" and its 86 is not a version.
+	common := 0
+	for common < len(candidate) && common < len(current) && candidate[common] == current[common] {
+		common++
+	}
+	for common > 0 && candidate[common-1] >= '0' && candidate[common-1] <= '9' {
+		common-- // keep a shared leading digit with the rest of its number
+	}
+	candidate, current = candidate[common:], current[common:]
+
+	left, leftErr := version.Parse(candidate)
+	right, rightErr := version.Parse(current)
+	if leftErr == nil && rightErr == nil {
+		if comparison := left.Compare(right); comparison != 0 {
+			return comparison > 0
+		}
+	}
+	// Single-number versions ("PostgreSQL/17") do not parse as dotted
+	// versions; compare their digits numerically before falling back to text.
+	if l, r := leadingNumber(candidate), leadingNumber(current); l != r {
+		return l > r
+	}
+	return candidate > current
+}
+
+func leadingNumber(path string) int {
+	number, seen := 0, false
+	for _, char := range path {
+		switch {
+		case char >= '0' && char <= '9':
+			number = number*10 + int(char-'0')
+			seen = true
+		case seen:
+			return number
+		}
+	}
+	return number
 }

@@ -3,7 +3,9 @@ package environment
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -56,7 +58,7 @@ func TestRenderManagedBlockIsDeterministic(t *testing.T) {
 			t.Fatal("RenderManagedBlock produced different output for the same state")
 		}
 	}
-	for _, want := range []string{StartMarker, EndMarker, `export CARGO_HOME="/home/dev/.cargo"`, "/home/dev/go/bin"} {
+	for _, want := range []string{StartMarker, EndMarker, `export CARGO_HOME='/home/dev/.cargo'`, "/home/dev/go/bin"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("block is missing %q:\n%s", want, first)
 		}
@@ -370,5 +372,138 @@ func TestApplierReportsUnresolvableValues(t *testing.T) {
 	}
 	if changes[0].Value != "" {
 		t.Errorf("Value = %q, want empty rather than a guess", changes[0].Value)
+	}
+}
+
+// TestWildcardPathPicksTheNewestVersion covers Windows installers that put
+// their version in the directory name, where "10" must beat "9" and a shared
+// "(x86)" in the prefix must not be mistaken for a version.
+func TestWildcardPathPicksTheNewestVersion(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Program Files (x86)", "PostgreSQL")
+	for _, version := range []string{"9", "10", "16"} {
+		if err := os.MkdirAll(filepath.Join(root, version, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, ok := newestMatch(filepath.Join(root, "*", "bin"))
+	if !ok {
+		t.Fatal("expected a match")
+	}
+	if want := filepath.Join(root, "16", "bin"); got != want {
+		t.Errorf("newestMatch = %s, want %s", got, want)
+	}
+
+	dotted := filepath.Join(t.TempDir(), "MySQL")
+	for _, name := range []string{"MySQL Server 8.4", "MySQL Server 10.1", "MySQL Server 9.0"} {
+		if err := os.MkdirAll(filepath.Join(dotted, name, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ = newestMatch(filepath.Join(dotted, "*", "bin"))
+	if want := filepath.Join(dotted, "MySQL Server 10.1", "bin"); got != want {
+		t.Errorf("newestMatch = %s, want %s", got, want)
+	}
+}
+
+func TestEnvironmentValueFromCommandTakesASuffix(t *testing.T) {
+	home := t.TempDir()
+	runner := command.NewMock()
+	runner.AddPath("brew", "/opt/homebrew/bin/brew")
+	runner.RespondOK("/opt/homebrew/bin/brew --prefix openjdk@21", "/opt/homebrew/opt/openjdk@21\n")
+
+	manager := New("darwin", home, filepath.Join(home, ".zshrc"), "zsh", false)
+	applier := &Applier{Manager: manager, Runner: runner, OS: "darwin", Home: home, Getenv: func(string) string { return "" }}
+
+	changes := applier.Apply(context.Background(), dependency.Spec{
+		Name: "java",
+		Environment: []dependency.EnvVar{{
+			Name: "JAVA_HOME", Value: "libexec/openjdk.jdk/Contents/Home",
+			FromCommand: []string{"brew", "--prefix", "openjdk@21"},
+		}},
+	})
+	if len(changes) != 1 || !changes[0].Applied {
+		t.Fatalf("changes = %+v", changes)
+	}
+	// The applier only ever configures the machine it runs on, so the suffix
+	// is joined with that machine's separator.
+	if want := filepath.Join("/opt/homebrew/opt/openjdk@21", "libexec/openjdk.jdk/Contents/Home"); changes[0].Value != want {
+		t.Errorf("JAVA_HOME = %q, want %q", changes[0].Value, want)
+	}
+}
+
+// TestManagedBlockQuotesValuesLiterally: a directory name is data, and must
+// never be executed by the shell that sources the block.
+func TestManagedBlockQuotesValuesLiterally(t *testing.T) {
+	hostile := "/home/dev/$(touch pwned)/`id`/it's"
+	state := State{Variables: map[string]string{"GOPATH": hostile}, Path: []string{hostile + "/bin"}}
+
+	block := RenderManagedBlock(state, "bash")
+	if !strings.Contains(block, `export GOPATH='/home/dev/$(touch pwned)/`+"`id`"+`/it'\''s'`) {
+		t.Errorf("value is not single-quoted safely:\n%s", block)
+	}
+	if strings.Contains(block, `"/home/dev/$(touch`) {
+		t.Errorf("value appears inside double quotes, where the shell would expand it:\n%s", block)
+	}
+
+	fish := RenderManagedBlock(state, "fish")
+	if !strings.Contains(fish, `set -gx GOPATH '/home/dev/$(touch pwned)/`+"`id`"+`/it\'s'`) {
+		t.Errorf("fish value is not quoted safely:\n%s", fish)
+	}
+}
+
+func TestManagedBlockSkipsInvalidVariableNames(t *testing.T) {
+	state := State{Variables: map[string]string{"GOOD_NAME": "x", "BAD;rm -rf ~": "y"}}
+	block := RenderManagedBlock(state, "bash")
+	if strings.Contains(block, "rm -rf") {
+		t.Errorf("an invalid variable name reached the block:\n%s", block)
+	}
+	if !strings.Contains(block, "export GOOD_NAME='x'") {
+		t.Errorf("a valid variable is missing:\n%s", block)
+	}
+}
+
+// TestManagedBlockIsSafeInARealShell sources a block built from a hostile
+// directory name in every POSIX shell available, and checks that the value
+// comes back verbatim, the PATH guard holds on a second source, and nothing
+// was executed.
+func TestManagedBlockIsSafeInARealShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shells are not available on Windows")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "pwned")
+	hostile := dir + "/$(touch " + marker + ")/`touch " + marker + "`/it's dir"
+
+	block := filepath.Join(dir, "block.sh")
+	state := State{Variables: map[string]string{"GOPATH": hostile}, Path: []string{hostile + "/bin"}}
+	if err := os.WriteFile(block, []byte(RenderManagedBlock(state, "bash")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ran := 0
+	for _, shell := range []string{"sh", "bash", "zsh", "dash"} {
+		path, err := exec.LookPath(shell)
+		if err != nil {
+			continue
+		}
+		ran++
+		script := `. "$1"; . "$1"; printf '%s\n' "$GOPATH"; printf '%s\n' "$PATH"`
+		output, err := exec.Command(path, "-c", script, shell, block).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s failed to source the block: %v\n%s", shell, err, output)
+		}
+		lines := strings.Split(strings.TrimRight(string(output), "\n"), "\n")
+		if len(lines) < 2 || lines[0] != hostile {
+			t.Errorf("%s: GOPATH = %q, want %q", shell, lines[0], hostile)
+		}
+		if count := strings.Count(lines[len(lines)-1], hostile+"/bin"); count != 1 {
+			t.Errorf("%s: the PATH entry appears %d times after sourcing twice, want 1", shell, count)
+		}
+	}
+	if ran == 0 {
+		t.Skip("no POSIX shell found")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("sourcing the block executed code embedded in a directory name")
 	}
 }

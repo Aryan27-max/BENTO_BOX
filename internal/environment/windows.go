@@ -4,6 +4,7 @@ package environment
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"unsafe"
 
@@ -171,4 +172,60 @@ func broadcastEnvironmentChange() {
 		uintptr(5000),
 		uintptr(unsafe.Pointer(&result)),
 	)
+}
+
+const machineEnvironmentKey = `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
+
+// RefreshProcessPath rebuilds this process's PATH the way a newly opened
+// terminal would see it: the machine PATH followed by the user PATH, both
+// read from the registry with %VARIABLES% expanded. Entries that exist only
+// in this process (an activated virtualenv, say) are kept at the end.
+//
+// Installers such as winget's write PATH to the registry and broadcast the
+// change, but a running process never re-reads its own environment. Without
+// this, Bento could not find — and so could not verify — a tool installed a
+// moment earlier.
+func RefreshProcessPath() error {
+	var combined []string
+	for _, source := range []struct {
+		root registry.Key
+		path string
+	}{
+		{registry.LOCAL_MACHINE, machineEnvironmentKey},
+		{registry.CURRENT_USER, environmentKey},
+	} {
+		value, err := readExpandedPath(source.root, source.path)
+		if err != nil {
+			continue
+		}
+		combined = append(combined, splitPath(value)...)
+	}
+	if len(combined) == 0 {
+		return fmt.Errorf("no PATH found in the registry")
+	}
+
+	var merged []string
+	for _, entry := range append(combined, splitPath(os.Getenv("PATH"))...) {
+		merged, _ = MergePath(merged, entry, true)
+	}
+	return os.Setenv("PATH", strings.Join(merged, ";"))
+}
+
+func readExpandedPath(root registry.Key, path string) (string, error) {
+	key, err := registry.OpenKey(root, path, registry.QUERY_VALUE)
+	if err != nil {
+		return "", err
+	}
+	defer key.Close()
+
+	value, valueType, err := key.GetStringValue("Path")
+	if err != nil {
+		return "", err
+	}
+	if valueType == registry.EXPAND_SZ {
+		if expanded, err := registry.ExpandString(value); err == nil {
+			value = expanded
+		}
+	}
+	return value, nil
 }

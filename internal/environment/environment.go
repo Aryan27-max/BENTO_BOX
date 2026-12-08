@@ -146,13 +146,24 @@ func (m *Manager) loadState() {
 		loaded.Variables = map[string]string{}
 	}
 	m.state = loaded
+
+	// Directories recorded by earlier runs are on the user's PATH in every new
+	// shell, but not necessarily in the one Bento was started from. Treating
+	// them as already added lets verification find what earlier runs
+	// installed, so a second run keeps it instead of installing it again.
+	for _, dir := range loaded.Path {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			m.rememberAdded(paths.NormaliseFor(dir, m.OS == "windows"))
+		}
+	}
 }
 
 // Changes returns every change considered during this run.
 func (m *Manager) Changes() []Change { return m.changes }
 
-// AddedPath returns the directories added to PATH during this run. The
-// verifier searches these, because a tool installed a moment ago is not on the
+// AddedPath returns the directories Bento has put on PATH, in this run or an
+// earlier one. The verifier searches these, because a tool installed a moment
+// ago — or by a previous run, before this shell was opened — is not on the
 // PATH this process inherited at start-up.
 func (m *Manager) AddedPath() []string { return m.added }
 
@@ -377,21 +388,32 @@ func RenderManagedBlock(state State, shell string) string {
 	builder.WriteString(StartMarker + "\n")
 	builder.WriteString("# Managed by Bento Box. Changes between these markers are regenerated.\n")
 
+	// Values are single-quoted, so the shell takes them literally. Go's %q is
+	// not shell quoting: inside double quotes a shell still expands $VAR,
+	// `command` and $(command), and a directory name containing any of them
+	// would run as code every time a terminal opened.
 	if shell == "fish" {
 		for _, name := range names {
-			fmt.Fprintf(&builder, "set -gx %s %q\n", name, state.Variables[name])
+			if !validVariableName(name) {
+				continue
+			}
+			fmt.Fprintf(&builder, "set -gx %s %s\n", name, fishQuote(state.Variables[name]))
 		}
 		for _, entry := range entries {
-			fmt.Fprintf(&builder, "fish_add_path %q\n", entry)
+			fmt.Fprintf(&builder, "fish_add_path %s\n", fishQuote(entry))
 		}
 	} else {
 		for _, name := range names {
-			fmt.Fprintf(&builder, "export %s=%q\n", name, state.Variables[name])
+			if !validVariableName(name) {
+				continue
+			}
+			fmt.Fprintf(&builder, "export %s=%s\n", name, shellQuote(state.Variables[name]))
 		}
 		for _, entry := range entries {
 			// The guard keeps the entry from being prepended again every time
 			// an interactive shell sources this file.
-			fmt.Fprintf(&builder, "case \":$PATH:\" in *:%q:*) ;; *) export PATH=%q:\"$PATH\" ;; esac\n", entry, entry)
+			quoted := shellQuote(entry)
+			fmt.Fprintf(&builder, "case \":$PATH:\" in *:%s:*) ;; *) export PATH=%s:\"$PATH\" ;; esac\n", quoted, quoted)
 		}
 	}
 
@@ -419,4 +441,35 @@ func ReplaceManagedBlock(content, block string) string {
 		separator = ""
 	}
 	return content + separator + "\n" + block + "\n"
+}
+
+// shellQuote quotes a value for a POSIX shell: everything inside single
+// quotes is literal, and a single quote inside the value is written as an
+// escaped quote between two quoted runs.
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// fishQuote quotes a value for fish, whose single quotes only give meaning to
+// \\ and \'.
+func fishQuote(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	return "'" + strings.ReplaceAll(value, "'", `\'`) + "'"
+}
+
+// validVariableName reports whether a name can be exported by a shell. A
+// state file edited by hand must not be able to smuggle code into the block.
+func validVariableName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for index, char := range name {
+		switch {
+		case char == '_', char >= 'A' && char <= 'Z', char >= 'a' && char <= 'z':
+		case char >= '0' && char <= '9' && index > 0:
+		default:
+			return false
+		}
+	}
+	return true
 }
