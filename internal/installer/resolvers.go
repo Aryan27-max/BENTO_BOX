@@ -21,6 +21,7 @@ type resolverEndpoints struct {
 	NodeIndex       string
 	NodeDistBase    string
 	FlutterReleases string
+	GradleCurrent   string
 }
 
 func defaultEndpoints() resolverEndpoints {
@@ -29,6 +30,7 @@ func defaultEndpoints() resolverEndpoints {
 		NodeIndex:       "https://nodejs.org/dist/index.json",
 		NodeDistBase:    "https://nodejs.org/dist",
 		FlutterReleases: "https://storage.googleapis.com/flutter_infra_release/releases",
+		GradleCurrent:   "https://services.gradle.org/versions/current",
 	}
 }
 
@@ -41,6 +43,8 @@ func (i *Installer) resolve(ctx context.Context, name string) (Download, error) 
 		return i.resolveNode(ctx)
 	case "flutter_stable":
 		return i.resolveFlutter(ctx)
+	case "gradle_current":
+		return i.resolveGradle(ctx)
 	default:
 		return Download{}, fmt.Errorf("unknown version resolver %q", name)
 	}
@@ -264,4 +268,36 @@ func (i *Installer) resolveFlutter(ctx context.Context) (Download, error) {
 		}, nil
 	}
 	return Download{}, fmt.Errorf("Flutter's manifest has no stable %s build for %s", platform, i.Arch)
+}
+
+// --- Gradle ---------------------------------------------------------------
+
+type gradleRelease struct {
+	Version     string `json:"version"`
+	DownloadURL string `json:"downloadUrl"`
+	Checksum    string `json:"checksum"`
+	Snapshot    bool   `json:"snapshot"`
+	Nightly     bool   `json:"nightly"`
+	Broken      bool   `json:"broken"`
+}
+
+// resolveGradle reads Gradle's own "current release" endpoint, which names the
+// binary distribution and its SHA-256. The distribution is a zip of JVM code,
+// identical on every platform.
+func (i *Installer) resolveGradle(ctx context.Context) (Download, error) {
+	var release gradleRelease
+	if err := i.getJSON(ctx, i.Endpoints.GradleCurrent, &release); err != nil {
+		return Download{}, err
+	}
+	if release.DownloadURL == "" || release.Snapshot || release.Nightly || release.Broken {
+		return Download{}, fmt.Errorf("services.gradle.org names no usable current release")
+	}
+	if !strings.HasPrefix(release.DownloadURL, "https://") {
+		return Download{}, fmt.Errorf("services.gradle.org returned an insecure download URL: %s", release.DownloadURL)
+	}
+	return Download{
+		URL:     release.DownloadURL,
+		SHA256:  release.Checksum,
+		Version: release.Version,
+	}, nil
 }

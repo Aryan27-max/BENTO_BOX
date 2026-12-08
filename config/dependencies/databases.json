@@ -10,18 +10,19 @@
     "homepage": "https://www.postgresql.org",
     "verify": { "command": "psql", "args": ["--version"] },
     "service": {
-      "names": { "linux": "postgresql", "darwin": "postgresql", "windows": "postgresql" },
+      "names": { "linux": "postgresql", "darwin": "postgresql" },
       "required": false,
       "notes": "Installed and running are separate states; Bento reports the service without starting it unless a profile requires it."
     },
     "platforms": {
       "windows": {
         "elevate": true,
-        "notes": "The Windows installer registers a service named postgresql-x64-<major>; Bento reports the service state it can observe rather than assuming a name.",
+        "notes": "The Windows installer registers a service named postgresql-x64-<major> and does not put psql on PATH; Bento adds the newest bin directory and does not guess at the service name.",
         "install": [
           { "method": "package_manager", "manager": "winget", "packages": ["PostgreSQL.PostgreSQL.17"] },
           { "method": "package_manager", "manager": "winget", "packages": ["PostgreSQL.PostgreSQL.16"] }
-        ]
+        ],
+        "path_entries": [{ "path": "${PROGRAMFILES}/PostgreSQL/*/bin" }]
       },
       "linux": {
         "install": [
@@ -32,10 +33,9 @@
         ]
       },
       "darwin": {
-        "install": [
-          { "method": "package_manager", "manager": "brew", "packages": ["postgresql@17"] },
-          { "method": "package_manager", "manager": "brew", "packages": ["postgresql"] }
-        ]
+        "notes": "Homebrew's PostgreSQL formulae are keg-only, so psql is not linked onto PATH; Bento adds the keg's bin directory.",
+        "install": [{ "method": "package_manager", "manager": "brew", "packages": ["postgresql@17"] }],
+        "path_entries": [{ "path": "bin", "from_command": ["brew", "--prefix", "postgresql@17"] }]
       }
     }
   },
@@ -48,17 +48,20 @@
     "required": false,
     "stable_policy": "latest-stable",
     "homepage": "https://www.mysql.com",
-    "verify": { "command": "mysql", "args": ["--version"] },
-    "service": { "names": { "linux": "mysql", "darwin": "mysql", "windows": "MySQL" }, "required": false },
+    "verify": { "command": "mysql", "args": ["--version"], "pattern": "(?:Distrib|Ver|from) ([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    "service": { "names": { "linux": "mysql", "darwin": "mysql" }, "aliases": { "linux": ["mariadb"] }, "required": false },
     "platforms": {
       "windows": {
         "elevate": true,
-        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["Oracle.MySQL"] }]
+        "notes": "The MySQL installer does not put mysql.exe on PATH; Bento adds the newest server's bin directory.",
+        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["Oracle.MySQL"] }],
+        "path_entries": [{ "path": "${PROGRAMFILES}/MySQL/MySQL Server */bin" }]
       },
       "linux": {
-        "notes": "Fedora, Arch and openSUSE ship MariaDB as their MySQL-compatible server.",
+        "notes": "Debian, Fedora, Arch and openSUSE ship MariaDB as their MySQL-compatible server; Ubuntu ships MySQL. On Debian, default-mysql-server installs MariaDB.",
         "install": [
           { "method": "package_manager", "manager": "apt", "packages": ["mysql-server", "mysql-client"], "elevate": true },
+          { "method": "package_manager", "manager": "apt", "packages": ["default-mysql-server", "default-mysql-client"], "elevate": true },
           { "method": "package_manager", "manager": "dnf", "packages": ["mariadb-server", "mariadb"], "elevate": true },
           { "method": "package_manager", "manager": "pacman", "packages": ["mariadb"], "elevate": true },
           { "method": "package_manager", "manager": "zypper", "packages": ["mariadb", "mariadb-client"], "elevate": true }
@@ -81,7 +84,9 @@
     "platforms": {
       "windows": {
         "elevate": true,
-        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["MongoDB.Server"] }]
+        "notes": "The MongoDB installer does not put mongod.exe on PATH; Bento adds the newest server's bin directory.",
+        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["MongoDB.Server"] }],
+        "path_entries": [{ "path": "${PROGRAMFILES}/MongoDB/Server/*/bin" }]
       },
       "linux": {
         "install": [
@@ -179,7 +184,7 @@
     "stable_policy": "latest-stable",
     "homepage": "https://redis.io",
     "verify": { "command": "redis-cli", "args": ["--version"] },
-    "service": { "names": { "linux": "redis-server", "darwin": "redis" }, "required": false },
+    "service": { "names": { "linux": "redis-server", "darwin": "redis" }, "aliases": { "linux": ["redis"] }, "required": false },
     "unsupported": {
       "windows": "Redis publishes no official Windows build. Run it under WSL2 or in a Docker container instead."
     },

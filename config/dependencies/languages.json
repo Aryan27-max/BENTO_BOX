@@ -11,8 +11,9 @@
     "verify": { "command": "gcc", "args": ["--version"] },
     "platforms": {
       "windows": {
-        "notes": "Bento installs the LLVM/Clang toolchain on Windows because it registers itself on PATH; the MSVC Build Tools are a much larger install that Bento leaves to the user.",
+        "notes": "Bento installs the LLVM/Clang toolchain on Windows; the MSVC Build Tools are a much larger install that Bento leaves to the user. The LLVM installer does not add itself to PATH when run silently, so Bento adds its bin directory.",
         "install": [{ "method": "package_manager", "manager": "winget", "packages": ["LLVM.LLVM"] }],
+        "path_entries": [{ "path": "${PROGRAMFILES}/LLVM/bin" }],
         "verify": { "command": "clang", "args": ["--version"] }
       },
       "linux": {
@@ -25,7 +26,14 @@
       },
       "darwin": {
         "notes": "Clang comes from the Xcode Command Line Tools; the installer opens a system dialog.",
-        "install": [{ "method": "command", "command": ["xcode-select", "--install"] }],
+        "install": [
+          {
+            "method": "command",
+            "command": ["xcode-select", "--install"],
+            "deferred": true,
+            "reason": "macOS opened the Xcode Command Line Tools installer. Finish it in the dialog, then run Bento again."
+          }
+        ],
         "verify": { "command": "clang", "args": ["--version"] }
       }
     }
@@ -69,14 +77,22 @@
     "profiles": ["ai", "web"],
     "required": true,
     "requires": ["python"],
+    "notes": "Commands installed with pip --user (uv, jupyter) land in the user scripts directory, which is not on PATH by default; Bento asks Python where that is and adds it.",
     "verify": { "command": "pip3", "args": ["--version"] },
     "platforms": {
       "windows": {
         "install": [{ "method": "bundled" }],
-        "verify": { "command": "pip", "args": ["--version"] }
+        "verify": { "command": "pip", "args": ["--version"] },
+        "path_entries": [{ "path": "", "from_command": ["python", "-c", "import sysconfig; print(sysconfig.get_path('scripts', sysconfig.get_preferred_scheme('user')))"] }]
       },
-      "linux": { "install": [{ "method": "bundled" }] },
-      "darwin": { "install": [{ "method": "bundled" }] }
+      "linux": {
+        "install": [{ "method": "bundled" }],
+        "path_entries": [{ "path": "", "from_command": ["python3", "-c", "import sysconfig; print(sysconfig.get_path('scripts', sysconfig.get_preferred_scheme('user')))"] }]
+      },
+      "darwin": {
+        "install": [{ "method": "bundled" }],
+        "path_entries": [{ "path": "", "from_command": ["python3", "-c", "import sysconfig; print(sysconfig.get_path('scripts', sysconfig.get_preferred_scheme('user')))"] }]
+      }
     }
   },
   {
@@ -86,7 +102,7 @@
     "category": "PACKAGE_MANAGER",
     "profiles": ["ai", "web"],
     "required": false,
-    "requires": ["python"],
+    "requires": ["python", "pip"],
     "stable_policy": "latest-stable",
     "homepage": "https://docs.astral.sh/uv/",
     "verify": { "command": "uv", "args": ["--version"] },
@@ -120,13 +136,13 @@
     "platforms": {
       "windows": { "install": [{ "method": "package_manager", "manager": "winget", "packages": ["OpenJS.NodeJS.LTS"] }] },
       "linux": {
-        "notes": "Distribution packages are tried first; when they are older than the minimum supported version Bento falls back to the official Node.js LTS tarball.",
+        "notes": "Fedora, Arch and openSUSE package a current Node.js. Debian and Ubuntu LTS releases package Node.js 18, below the supported minimum, so there the official LTS archive comes first and needs no root; apt remains a fallback for when nodejs.org cannot be reached. Any distribution package older than the minimum is rejected and the next source tried.",
         "install": [
-          { "method": "package_manager", "manager": "apt", "packages": ["nodejs", "npm"], "elevate": true },
           { "method": "package_manager", "manager": "dnf", "packages": ["nodejs", "npm"], "elevate": true },
           { "method": "package_manager", "manager": "pacman", "packages": ["nodejs", "npm"], "elevate": true },
           { "method": "package_manager", "manager": "zypper", "packages": ["nodejs", "npm"], "elevate": true },
-          { "method": "archive", "resolver": "node_lts", "install_dir": "node" }
+          { "method": "archive", "resolver": "node_lts", "install_dir": "node" },
+          { "method": "package_manager", "manager": "apt", "packages": ["nodejs", "npm"], "elevate": true }
         ]
       },
       "darwin": {
@@ -227,8 +243,8 @@
     "stable_policy": "latest-stable",
     "homepage": "https://go.dev",
     "verify": { "command": "go", "args": ["version"] },
+    "notes": "GOROOT is deliberately not set: Go finds its own root, and a pinned GOROOT breaks Go the moment Homebrew or an upgrade moves it.",
     "environment": [
-      { "name": "GOROOT", "value": "", "from_command": ["go", "env", "GOROOT"] },
       { "name": "GOPATH", "value": "", "from_command": ["go", "env", "GOPATH"] }
     ],
     "path_entries": [{ "path": "bin", "from_command": ["go", "env", "GOPATH"] }],
@@ -300,6 +316,7 @@
               "amd64": "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init",
               "arm64": "https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init"
             },
+            "checksum_url": "{url}.sha256",
             "installer_args": ["-y", "--no-modify-path", "--default-toolchain", "stable", "--profile", "default"],
             "post_install": [["rustup", "component", "add", "rustfmt", "clippy"]]
           }
@@ -313,6 +330,7 @@
               "amd64": "https://static.rust-lang.org/rustup/dist/x86_64-apple-darwin/rustup-init",
               "arm64": "https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin/rustup-init"
             },
+            "checksum_url": "{url}.sha256",
             "installer_args": ["-y", "--no-modify-path", "--default-toolchain", "stable", "--profile", "default"],
             "post_install": [["rustup", "component", "add", "rustfmt", "clippy"]]
           }
@@ -341,15 +359,18 @@
       "linux": {
         "install": [
           { "method": "package_manager", "manager": "apt", "packages": ["openjdk-21-jdk"], "elevate": true },
+          { "method": "package_manager", "manager": "apt", "packages": ["openjdk-17-jdk"], "elevate": true },
           { "method": "package_manager", "manager": "dnf", "packages": ["java-21-openjdk-devel"], "elevate": true },
+          { "method": "package_manager", "manager": "dnf", "packages": ["java-25-openjdk-devel"], "elevate": true },
+          { "method": "package_manager", "manager": "dnf", "packages": ["java-latest-openjdk-devel"], "elevate": true },
           { "method": "package_manager", "manager": "pacman", "packages": ["jdk-openjdk"], "elevate": true },
           { "method": "package_manager", "manager": "zypper", "packages": ["java-21-openjdk-devel"], "elevate": true }
         ]
       },
       "darwin": {
-        "notes": "Homebrew keeps the JDK unlinked; Bento adds the keg's bin directory to PATH and sets JAVA_HOME from java_home.",
+        "notes": "Homebrew keeps the JDK unlinked, so macOS's own java_home cannot see it; Bento adds the keg's bin directory to PATH and points JAVA_HOME into the keg.",
         "install": [{ "method": "package_manager", "manager": "brew", "packages": ["openjdk@21"] }],
-        "environment": [{ "name": "JAVA_HOME", "value": "", "from_command": ["/usr/libexec/java_home"], "os": "darwin" }],
+        "environment": [{ "name": "JAVA_HOME", "value": "libexec/openjdk.jdk/Contents/Home", "from_command": ["brew", "--prefix", "openjdk@21"], "os": "darwin" }],
         "path_entries": [{ "path": "bin", "from_command": ["brew", "--prefix", "openjdk@21"], "os": "darwin" }]
       }
     }
@@ -435,18 +456,23 @@
     "verify": { "command": "dotnet", "args": ["--version"] },
     "platforms": {
       "windows": {
-        "install": [
-          { "method": "package_manager", "manager": "winget", "packages": ["Microsoft.DotNet.SDK.9"] },
-          { "method": "package_manager", "manager": "winget", "packages": ["Microsoft.DotNet.SDK.8"] }
-        ]
+        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["Microsoft.DotNet.SDK.10"] }]
       },
       "linux": {
+        "notes": ".NET 10 is the current long-term support release. Ubuntu 24.04, Fedora and RHEL package it; Debian and openSUSE do not, so the official SDK archive is used there, checked against the SHA-512 Microsoft publishes.",
         "install": [
-          { "method": "package_manager", "manager": "apt", "packages": ["dotnet-sdk-9.0"], "elevate": true },
-          { "method": "package_manager", "manager": "apt", "packages": ["dotnet-sdk-8.0"], "elevate": true },
-          { "method": "package_manager", "manager": "dnf", "packages": ["dotnet-sdk-9.0"], "elevate": true },
+          { "method": "package_manager", "manager": "apt", "packages": ["dotnet-sdk-10.0"], "elevate": true },
+          { "method": "package_manager", "manager": "dnf", "packages": ["dotnet-sdk-10.0"], "elevate": true },
           { "method": "package_manager", "manager": "pacman", "packages": ["dotnet-sdk"], "elevate": true },
-          { "method": "package_manager", "manager": "zypper", "packages": ["dotnet-sdk-9.0"], "elevate": true }
+          {
+            "method": "archive",
+            "urls": {
+              "amd64": "https://aka.ms/dotnet/10.0/dotnet-sdk-linux-x64.tar.gz",
+              "arm64": "https://aka.ms/dotnet/10.0/dotnet-sdk-linux-arm64.tar.gz"
+            },
+            "checksum_url": "{url}.sha512",
+            "install_dir": "dotnet"
+          }
         ]
       },
       "darwin": { "install": [{ "method": "package_manager", "manager": "brew", "packages": ["dotnet-sdk"], "cask": true }] }

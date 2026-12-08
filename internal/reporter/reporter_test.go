@@ -81,16 +81,34 @@ func TestUnsupportedAndSkippedDoNotBlockReadiness(t *testing.T) {
 func TestFailureMakesTheEnvironmentNotReady(t *testing.T) {
 	input := sampleInput()
 	input.Outcomes = append(input.Outcomes, dependency.Outcome{
-		Name: "rust", DisplayName: "Rust", Status: dependency.StatusFailed,
+		Name: "rust", DisplayName: "Rust", Status: dependency.StatusFailed, Required: true,
 		Errors: []string{"rustup-init exited with code 1"},
 	})
 
 	report := Build(input)
 	if report.EnvironmentReady {
-		t.Error("a failed dependency must make the environment not ready")
+		t.Error("a failed required dependency must make the environment not ready")
 	}
 	if len(report.Errors) != 1 || !strings.Contains(report.Errors[0], "Rust") {
 		t.Errorf("Errors = %v, want the failure attributed to Rust", report.Errors)
+	}
+}
+
+// TestOptionalFailureLeavesTheEnvironmentReady: a missing Postman does not
+// stop anyone writing code, but it is still counted and listed as a failure.
+func TestOptionalFailureLeavesTheEnvironmentReady(t *testing.T) {
+	input := sampleInput()
+	input.Outcomes = append(input.Outcomes, dependency.Outcome{
+		Name: "postman", DisplayName: "Postman", Status: dependency.StatusFailed,
+		Errors: []string{"snap exited with code 1"},
+	})
+
+	report := Build(input)
+	if !report.EnvironmentReady {
+		t.Error("an optional failure must not make the environment not ready")
+	}
+	if report.Summary.Failed != 1 || len(report.Errors) != 1 {
+		t.Errorf("the failure must still be reported: summary %+v, errors %v", report.Summary, report.Errors)
 	}
 }
 

@@ -137,19 +137,20 @@
     "platforms": {
       "windows": { "install": [{ "method": "package_manager", "manager": "winget", "packages": ["Ollama.Ollama"] }] },
       "linux": {
-        "notes": "Installed from Ollama's official release tarball rather than by piping their install script into a shell.",
+        "notes": "Installed from Ollama's official release archive, checked against the release's sha256sum.txt, rather than by piping their install script into a shell. The archive is zstd-compressed, so unpacking it needs the zstd tool, which most distributions install by default.",
         "install": [
           {
             "method": "archive",
             "urls": {
-              "amd64": "https://ollama.com/download/ollama-linux-amd64.tgz",
-              "arm64": "https://ollama.com/download/ollama-linux-arm64.tgz"
+              "amd64": "https://github.com/ollama/ollama/releases/latest/download/ollama-linux-amd64.tar.zst",
+              "arm64": "https://github.com/ollama/ollama/releases/latest/download/ollama-linux-arm64.tar.zst"
             },
+            "checksum_url": "https://github.com/ollama/ollama/releases/latest/download/sha256sum.txt",
             "install_dir": "ollama"
           }
         ]
       },
-      "darwin": { "install": [{ "method": "package_manager", "manager": "brew", "packages": ["ollama"], "cask": true }] }
+      "darwin": { "install": [{ "method": "package_manager", "manager": "brew", "packages": ["ollama-app"], "cask": true }] }
     }
   },
   {

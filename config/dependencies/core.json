@@ -192,8 +192,9 @@
     "verify": { "command": "make", "args": ["--version"] },
     "platforms": {
       "windows": {
-        "notes": "GnuWin32 Make does not always register itself on PATH; if verification fails after install, Make is reported as a warning rather than as working.",
-        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["GnuWin32.Make"] }]
+        "notes": "GnuWin32 Make does not put itself on PATH; Bento adds its bin directory.",
+        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["GnuWin32.Make"] }],
+        "path_entries": [{ "path": "${PROGRAMFILES(X86)}/GnuWin32/bin" }]
       },
       "linux": {
         "install": [
@@ -220,7 +221,11 @@
     "homepage": "https://cmake.org",
     "verify": { "command": "cmake", "args": ["--version"] },
     "platforms": {
-      "windows": { "install": [{ "method": "package_manager", "manager": "winget", "packages": ["Kitware.CMake"] }] },
+      "windows": {
+        "notes": "The CMake installer does not add itself to PATH when run silently; Bento adds its bin directory.",
+        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["Kitware.CMake"] }],
+        "path_entries": [{ "path": "${PROGRAMFILES}/CMake/bin" }]
+      },
       "linux": {
         "install": [
           { "method": "package_manager", "manager": "apt", "packages": ["cmake"], "elevate": true },
@@ -243,7 +248,11 @@
     "homepage": "https://www.vim.org",
     "verify": { "command": "vim", "args": ["--version"], "pattern": "IMproved ([0-9]+\\.[0-9]+)" },
     "platforms": {
-      "windows": { "install": [{ "method": "package_manager", "manager": "winget", "packages": ["vim.vim"] }] },
+      "windows": {
+        "notes": "The Vim installer puts vim.exe in a directory named after the release, such as Vim\\vim91, and does not add it to PATH.",
+        "install": [{ "method": "package_manager", "manager": "winget", "packages": ["vim.vim"] }],
+        "path_entries": [{ "path": "${PROGRAMFILES}/Vim/vim*" }]
+      },
       "linux": {
         "install": [
           { "method": "package_manager", "manager": "apt", "packages": ["vim"], "elevate": true },
@@ -371,10 +380,7 @@
         "notes": "Running docker without sudo requires adding your user to the docker group; Bento does not change group membership because it grants root-equivalent access."
       },
       "darwin": {
-        "install": [
-          { "method": "package_manager", "manager": "brew", "packages": ["docker-desktop"], "cask": true },
-          { "method": "package_manager", "manager": "brew", "packages": ["docker"], "cask": true }
-        ],
+        "install": [{ "method": "package_manager", "manager": "brew", "packages": ["docker-desktop"], "cask": true }],
         "service": { "names": { "darwin": "docker" }, "manual": true, "notes": "Docker Desktop is launched by the user, not by Bento." }
       }
     }

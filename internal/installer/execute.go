@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	"crypto/sha512"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,6 +50,7 @@ func (i *Installer) executeOne(ctx context.Context, item Item) dependency.Outcom
 		Name:            item.Spec.Name,
 		DisplayName:     item.Spec.Label(),
 		Category:        item.Spec.Category,
+		Required:        item.Spec.Required,
 		Action:          item.Action,
 		Reason:          item.Reason,
 		Source:          item.Source,
@@ -58,6 +60,8 @@ func (i *Installer) executeOne(ctx context.Context, item Item) dependency.Outcom
 		outcome.Method = string(item.Step.Method)
 		outcome.URL = item.Step.URL
 	}
+
+	cancelled := ctx.Err() != nil
 
 	switch item.Action {
 	case dependency.ActionUnsupported:
@@ -74,8 +78,18 @@ func (i *Installer) executeOne(ctx context.Context, item Item) dependency.Outcom
 	case dependency.ActionKeep:
 		outcome.Status = dependency.StatusAlreadyInstalled
 		outcome.Version = item.Current.VersionString()
+		if cancelled {
+			return outcome
+		}
 		i.configure(ctx, item.Spec, &outcome)
 		i.checkService(ctx, item.Spec, &outcome)
+		return outcome
+	}
+
+	if cancelled {
+		outcome.Status = dependency.StatusSkipped
+		outcome.Reason = "not attempted: Bento was interrupted"
+		i.failed[item.Spec.Name] = "Bento was interrupted"
 		return outcome
 	}
 
@@ -114,11 +128,12 @@ func (i *Installer) install(ctx context.Context, item Item, outcome *dependency.
 	platform := item.Spec.Platforms[i.OS]
 	previous := item.Current.VersionString()
 
-	var attempts []string
+	var attempts, unusable []string
 	for index := range platform.Install {
 		step := platform.Install[index]
 
-		if !i.stepUsable(step) {
+		if usable, reason := i.stepAvailable(step, false); !usable {
+			unusable = append(unusable, reason)
 			continue
 		}
 		if step.Method == dependency.MethodManual {
@@ -133,18 +148,38 @@ func (i *Installer) install(ctx context.Context, item Item, outcome *dependency.
 
 		i.Progress.Step("installing via " + step.Describe())
 		err := i.runStep(ctx, item.Spec, step, outcome)
+		if err == nil {
+			// Configure the environment before anything else runs: a tool
+			// installed into its own directory (rustup into ~/.cargo/bin, Go
+			// into ~/.bento/opt) is only findable once its PATH entry exists,
+			// and both the post-install hooks and verification need to find
+			// it.
+			i.refreshSystemPath()
+			i.configure(ctx, item.Spec, outcome)
+			err = i.runHooks(ctx, step.PostInstall, "post-install")
+		}
 		if err != nil {
 			attempts = append(attempts, fmt.Sprintf("%s: %v", step.Describe(), err))
 			i.log.Printf("%s: %s failed: %v", item.Spec.Name, step.Describe(), err)
+			if ctx.Err() != nil {
+				break
+			}
 			continue
 		}
 
-		// Configure the environment before verifying: a tool installed into
-		// Bento's own directory is only findable once its PATH entry exists.
-		i.configure(ctx, item.Spec, outcome)
-
 		i.Progress.Step("verifying")
 		result := i.Verifier.Verify(ctx, item.Spec)
+		if !result.Present && step.Deferred {
+			// The command handed the work to an installer that finishes on
+			// its own, such as the dialog `xcode-select --install` opens.
+			// Not being there yet is expected, not a failure.
+			outcome.Status = dependency.StatusSkipped
+			outcome.Reason = step.Reason
+			if outcome.Reason == "" {
+				outcome.Reason = "an installer was started that finishes on its own; complete it, then run Bento again"
+			}
+			return
+		}
 		if !result.Present {
 			attempts = append(attempts, fmt.Sprintf("%s: installed but %s", step.Describe(), result.Problem))
 			i.log.Printf("%s: %s reported success but verification failed: %s", item.Spec.Name, step.Describe(), result.Problem)
@@ -185,33 +220,22 @@ func (i *Installer) install(ctx context.Context, item Item, outcome *dependency.
 	}
 
 	outcome.Status = dependency.StatusFailed
+	if len(attempts) == 0 {
+		message := "no installation method could be used on this machine"
+		if len(unusable) > 0 {
+			message += ": " + strings.Join(unusable, "; ")
+		}
+		attempts = append(attempts, message)
+	}
 	for _, attempt := range attempts {
 		outcome.AddError(attempt)
 	}
-	if len(attempts) == 0 {
-		outcome.AddError("no installation method could be used on this machine")
-	}
 	i.failed[item.Spec.Name] = strings.Join(attempts, "; ")
 	if !item.Spec.Required {
-		// An optional dependency that failed is a warning about the machine,
-		// not a broken environment.
-		outcome.Status = dependency.StatusFailed
+		// An optional dependency that failed is still reported as FAILED,
+		// but the report does not count it against the environment being
+		// ready; see reporter.Build.
 		outcome.Reason = "this dependency is optional"
-	}
-}
-
-func (i *Installer) stepUsable(step dependency.Step) bool {
-	switch step.Method {
-	case dependency.MethodPackageManager, dependency.MethodLocalPackage:
-		return i.Registry.Has(step.Manager)
-	case dependency.MethodLanguagePackage:
-		return i.languageToolAvailable(step.Via)
-	case dependency.MethodCommand:
-		return len(step.Command) > 0 && command.Available(i.Runner, step.Command[0])
-	case dependency.MethodArchive, dependency.MethodInstaller:
-		return step.Resolver != "" || step.URLFor(i.Arch) != ""
-	default:
-		return true
 	}
 }
 
@@ -239,11 +263,7 @@ func (i *Installer) runStep(ctx context.Context, spec dependency.Spec, step depe
 	default:
 		err = fmt.Errorf("unsupported installation method %q", step.Method)
 	}
-	if err != nil {
-		return err
-	}
-
-	return i.runHooks(ctx, step.PostInstall, "post-install")
+	return err
 }
 
 // runHooks executes the commands a dependency declares around its install,
@@ -254,13 +274,9 @@ func (i *Installer) runHooks(ctx context.Context, hooks [][]string, phase string
 			continue
 		}
 		name := hook[0]
-		resolved, err := i.Runner.LookPath(name)
+		resolved, err := i.toolPath(name)
 		if err != nil {
-			if found, ok := i.findOnBentoPath(name); ok {
-				resolved = found
-			} else {
-				return fmt.Errorf("%s command %q is not available", phase, name)
-			}
+			return fmt.Errorf("%s command %q is not available", phase, name)
 		}
 
 		i.Progress.Step(phase + ": " + strings.Join(hook, " "))
@@ -298,6 +314,12 @@ func (i *Installer) installWithManager(ctx context.Context, step dependency.Step
 	if result.Command != "" {
 		i.log.Printf("%s", result.Command)
 	}
+	if err != nil && isAlreadyInstalled(step.Manager, result.Output) {
+		// winget exits non-zero when the package is already there. The
+		// verifier, not the exit code, decides whether it is usable.
+		i.log.Printf("%s reports %s is already installed", step.Manager, strings.Join(step.Packages, ", "))
+		err = nil
+	}
 	if err != nil {
 		if result.Message != "" {
 			return fmt.Errorf("%s", result.Message)
@@ -313,15 +335,26 @@ func (i *Installer) installLocalPackage(ctx context.Context, step dependency.Ste
 		return fmt.Errorf("%s is not available", step.Manager)
 	}
 
-	url := step.URLFor(i.Arch)
-	if url == "" {
-		return fmt.Errorf("no download is published for %s", i.Arch)
+	download, err := i.resolveDownload(ctx, step)
+	if err != nil {
+		return err
 	}
 
 	i.Progress.Step("downloading the official package")
-	path, err := i.fetch(ctx, Download{URL: url, SHA256: step.Checksum}, i.downloadDir())
+	path, err := i.fetch(ctx, download, i.downloadDir())
 	if err != nil {
 		return err
+	}
+	// apt, dnf and zypper only treat an argument as a package file when its
+	// name ends in the right extension; anything else is taken as the name
+	// of a package to look up in the repositories.
+	if extension := localPackageExtension(step.Manager); extension != "" && !strings.HasSuffix(strings.ToLower(path), extension) {
+		renamed := path + extension
+		if err := os.Rename(path, renamed); err != nil {
+			os.Remove(path)
+			return fmt.Errorf("naming the downloaded package: %w", err)
+		}
+		path = renamed
 	}
 	defer os.Remove(path)
 
@@ -333,6 +366,19 @@ func (i *Installer) installLocalPackage(ctx context.Context, step dependency.Ste
 		return err
 	}
 	return nil
+}
+
+// localPackageExtension is the file extension a package manager needs to see
+// before it will install a downloaded file.
+func localPackageExtension(manager string) string {
+	switch manager {
+	case "apt":
+		return ".deb"
+	case "dnf", "zypper":
+		return ".rpm"
+	default:
+		return ""
+	}
 }
 
 // installArchive downloads an official archive, verifies its checksum, unpacks
@@ -434,7 +480,26 @@ func (i *Installer) resolveDownload(ctx context.Context, step dependency.Step) (
 	if url == "" {
 		return Download{}, fmt.Errorf("no download is published for %s", i.Arch)
 	}
-	return Download{URL: url, SHA256: step.Checksum}, nil
+	download := Download{URL: url, SHA256: step.Checksum}
+
+	// A vendor that publishes a checksum file next to the download gets it
+	// checked. A checksum that cannot be fetched is a failure, not a reason to
+	// install unverified: a missing checksum file and a tampered mirror look
+	// the same from here.
+	if download.SHA256 == "" && step.ChecksumURL != "" {
+		checksumURL := strings.ReplaceAll(step.ChecksumURL, "{url}", url)
+		i.Progress.Step("fetching the vendor's checksum")
+		sum, err := i.fetchChecksum(ctx, checksumURL, filenameFromURL(url))
+		if err != nil {
+			return Download{}, fmt.Errorf("could not verify %s: %w", url, err)
+		}
+		if len(sum) == sha512.Size*2 {
+			download.SHA512 = sum
+		} else {
+			download.SHA256 = sum
+		}
+	}
+	return download, nil
 }
 
 func (i *Installer) runCommandStep(ctx context.Context, step dependency.Step) error {
@@ -533,6 +598,9 @@ func (i *Installer) commandEnv() []string {
 }
 
 func (i *Installer) findOnBentoPath(name string) (string, bool) {
+	if i.Environment == nil {
+		return "", false
+	}
 	candidates := []string{name}
 	if i.OS == "windows" {
 		candidates = []string{name + ".exe", name + ".cmd", name + ".bat", name}
@@ -579,4 +647,30 @@ func lastLine(text string) string {
 		}
 	}
 	return ""
+}
+
+// isAlreadyInstalled recognises a package manager declining to install
+// something because it is already present. winget does this with a non-zero
+// exit when the shell's PATH was simply too stale for Bento to see the tool.
+func isAlreadyInstalled(manager, output string) bool {
+	if manager != "winget" {
+		return false
+	}
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "found an existing package already installed") ||
+		strings.Contains(lower, "no available upgrade found") ||
+		strings.Contains(lower, "no newer package versions are available")
+}
+
+// refreshSystemPath makes PATH changes made by an installer visible to this
+// process. On Windows installers write PATH to the registry, which a running
+// process never re-reads on its own; without this, a tool winget installed a
+// moment ago could not be found to verify it.
+func (i *Installer) refreshSystemPath() {
+	if i.OS != "windows" || i.DryRun {
+		return
+	}
+	if err := environment.RefreshProcessPath(); err != nil {
+		i.log.Printf("could not refresh PATH from the registry: %v", err)
+	}
 }

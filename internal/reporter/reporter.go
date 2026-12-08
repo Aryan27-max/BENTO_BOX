@@ -39,7 +39,8 @@ type Report struct {
 	DryRun       bool            `json:"dry_run"`
 
 	// EnvironmentReady reports whether every required dependency ended in a
-	// working state.
+	// working state. An optional dependency that failed is still listed as
+	// FAILED, but does not make the environment unready.
 	EnvironmentReady bool `json:"environment_ready"`
 	// RestartRequired reports that some installation only takes effect after
 	// a reboot. Bento never reboots the machine itself.
@@ -108,7 +109,7 @@ func Build(input Input) Report {
 		for _, message := range outcome.Warnings {
 			report.Warnings = append(report.Warnings, fmt.Sprintf("%s: %s", outcome.DisplayName, message))
 		}
-		if outcome.Status == dependency.StatusFailed {
+		if outcome.Status == dependency.StatusFailed && outcome.Required {
 			ready = false
 		}
 	}
@@ -220,6 +221,8 @@ func (r Report) Render(writer io.Writer, palette Palette) {
 	switch {
 	case r.DryRun:
 		box.row(palette.yellow("Environment:  DRY RUN"), "")
+	case r.EnvironmentReady && r.Summary.Failed > 0:
+		box.row(palette.yellow("Environment:  ✓ READY (some optional tools failed)"), "")
 	case r.EnvironmentReady:
 		box.row(palette.green("Environment:  ✓ READY"), "")
 	default:

@@ -83,10 +83,7 @@ func (i *Installer) pythonCommand() (string, error) {
 		candidates = []string{"python", "python3"}
 	}
 	for _, candidate := range candidates {
-		if resolved, err := i.Runner.LookPath(candidate); err == nil {
-			return resolved, nil
-		}
-		if resolved, ok := i.findOnBentoPath(candidate); ok {
+		if resolved, err := i.toolPath(candidate); err == nil {
 			return resolved, nil
 		}
 	}
@@ -181,10 +178,21 @@ func (i *Installer) installWithUv(ctx context.Context, step dependency.Step) err
 	return nil
 }
 
-// toolPath resolves a tool on PATH or in the directories Bento added during
-// this run, which is how npm works immediately after Node was installed from
-// an archive minutes earlier.
+// toolPath resolves a tool on PATH or in the directories Bento manages, which
+// is how npm works minutes after Node.js was unpacked into ~/.bento/opt: on
+// Linux and macOS this process's own PATH never changes.
+//
+// The order is the one the user's shell will use, as in the verifier: the
+// managed shell block prepends Bento's directories on Linux and macOS, so the
+// Node.js Bento installed wins over a distribution's older npm there, while on
+// Windows the user environment appends them and the inherited PATH comes
+// first.
 func (i *Installer) toolPath(name string) (string, error) {
+	if i.OS != "windows" {
+		if resolved, ok := i.findOnBentoPath(name); ok {
+			return resolved, nil
+		}
+	}
 	if resolved, err := i.Runner.LookPath(name); err == nil {
 		return resolved, nil
 	}

@@ -11,14 +11,15 @@
     "homepage": "https://gradle.org",
     "verify": { "command": "gradle", "args": ["--version"], "pattern": "Gradle ([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)" },
     "platforms": {
-      "windows": { "install": [{ "method": "package_manager", "manager": "winget", "packages": ["Gradle.Gradle"] }] },
+      "windows": {
+        "notes": "Gradle publishes no winget package; Bento installs the official distribution named by services.gradle.org, checked against its published SHA-256.",
+        "install": [{ "method": "archive", "resolver": "gradle_current", "install_dir": "gradle" }]
+      },
       "linux": {
-        "notes": "Distribution packages of Gradle are often several major versions behind; the official snap is preferred where snapd exists.",
+        "notes": "Distribution packages of Gradle are often several major versions behind; the official snap is preferred where snapd exists, and the official distribution is used where it does not.",
         "install": [
           { "method": "package_manager", "manager": "snap", "packages": ["gradle"], "classic": true, "elevate": true },
-          { "method": "package_manager", "manager": "apt", "packages": ["gradle"], "elevate": true },
-          { "method": "package_manager", "manager": "pacman", "packages": ["gradle"], "elevate": true },
-          { "method": "package_manager", "manager": "dnf", "packages": ["gradle"], "elevate": true }
+          { "method": "archive", "resolver": "gradle_current", "install_dir": "gradle" }
         ]
       },
       "darwin": { "install": [{ "method": "package_manager", "manager": "brew", "packages": ["gradle"] }] }
@@ -43,7 +44,7 @@
           { "method": "package_manager", "manager": "dnf", "packages": ["android-tools"], "elevate": true },
           {
             "method": "archive",
-            "url": "https://dl.google.com/android/repository/platform-tools-latest-linux.zip",
+            "urls": { "amd64": "https://dl.google.com/android/repository/platform-tools-latest-linux.zip" },
             "install_dir": "android-platform-tools"
           }
         ]
@@ -197,7 +198,14 @@
     "platforms": {
       "darwin": {
         "notes": "xcode-select --install opens a system dialog; the download itself is handled by macOS.",
-        "install": [{ "method": "command", "command": ["xcode-select", "--install"] }]
+        "install": [
+          {
+            "method": "command",
+            "command": ["xcode-select", "--install"],
+            "deferred": true,
+            "reason": "macOS opened the Xcode Command Line Tools installer. Finish it in the dialog, then run Bento again."
+          }
+        ]
       }
     }
   },

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Aryan27-max/bento-box/internal/catalog"
 )
 
 func integrationInstaller(t *testing.T, osName, arch string) *Installer {
@@ -94,5 +96,63 @@ func TestLiveFlutterReleaseMetadata(t *testing.T) {
 			t.Errorf("flutter_stable on %s/%s returned %+v", platform[0], platform[1], download)
 		}
 		t.Logf("flutter %s for %s/%s → %s", download.Version, platform[0], platform[1], download.URL)
+	}
+}
+
+func TestLiveGradleReleaseMetadata(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	download, err := integrationInstaller(t, "windows", "amd64").resolve(ctx, "gradle_current")
+	if err != nil {
+		t.Fatalf("resolve gradle_current: %v", err)
+	}
+	if !strings.HasSuffix(download.URL, "-bin.zip") || len(download.SHA256) != 64 {
+		t.Errorf("unexpected Gradle download: %+v", download)
+	}
+	t.Logf("gradle %s → %s", download.Version, download.URL)
+}
+
+// TestLiveCatalogChecksumFiles resolves every checksum_url in the shipped
+// catalog for every architecture it lists, so a vendor renaming an artefact
+// or dropping its checksum file is caught before a user's install is.
+func TestLiveCatalogChecksumFiles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	loaded, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, spec := range loaded.All() {
+		for osName, platform := range spec.Platforms {
+			for _, step := range platform.Install {
+				if step.ChecksumURL == "" {
+					continue
+				}
+				for arch := range step.URLs {
+					installer := integrationInstaller(t, osName, arch)
+					download, err := installer.resolveDownload(ctx, step)
+					if err != nil {
+						t.Errorf("%s %s/%s: %v", spec.Name, osName, arch, err)
+						continue
+					}
+					algorithm, sum := "sha256", download.SHA256
+					if sum == "" {
+						algorithm, sum = "sha512", download.SHA512
+					}
+					if len(sum) < 12 {
+						t.Errorf("%s %s/%s: no checksum was found", spec.Name, osName, arch)
+						continue
+					}
+					checked++
+					t.Logf("%s %s/%s → %s (%s %s…)", spec.Name, osName, arch, download.URL, algorithm, sum[:12])
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Error("the catalog declares no checksum files")
 	}
 }

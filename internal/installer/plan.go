@@ -130,6 +130,9 @@ type Installer struct {
 	// failed tracks dependencies that did not install, so that anything
 	// depending on them is skipped rather than attempted and failed again.
 	failed map[string]string
+	// planned holds the programs that dependencies already planned will have
+	// put on the machine by the time the rest of the plan runs.
+	planned map[string]bool
 }
 
 // Progress receives updates while a plan is carried out.
@@ -166,7 +169,7 @@ func New(options Options) *Installer {
 		progress = noProgress{}
 	}
 
-	return &Installer{
+	installer := &Installer{
 		Runner:      options.Runner,
 		Registry:    options.Registry,
 		Verifier:    options.Verifier,
@@ -182,6 +185,12 @@ func New(options Options) *Installer {
 		log:         logger,
 		failed:      map[string]string{},
 	}
+	// Directories earlier runs put on PATH are searched during planning, so
+	// what they installed is recognised rather than installed again.
+	if installer.Verifier != nil && installer.Environment != nil {
+		installer.refreshVerifierPath()
+	}
+	return installer
 }
 
 // BuildPlan inspects the machine and decides what to do with every resolved
@@ -201,10 +210,36 @@ func (i *Installer) BuildPlan(ctx context.Context, resolution resolver.Resolutio
 		})
 	}
 
+	// Dependencies are planned in installation order, so each one can count
+	// on what the ones before it will provide.
+	i.planned = map[string]bool{}
 	for _, resolved := range resolution.Ordered {
-		plan.Items = append(plan.Items, i.planOne(ctx, resolved.Spec))
+		item := i.planOne(ctx, resolved.Spec)
+		plan.Items = append(plan.Items, item)
+		i.notePlanned(item)
 	}
 	return plan
+}
+
+// notePlanned records the programs a dependency will provide once its turn
+// has come. On a fresh machine npm does not exist until Node.js is installed
+// a few steps earlier in the same run, and pnpm must still be planned to
+// install through it rather than skipped until a second run.
+func (i *Installer) notePlanned(item Item) {
+	switch item.Action {
+	case dependency.ActionInstall, dependency.ActionUpgrade, dependency.ActionKeep:
+	default:
+		return
+	}
+	verification := item.Spec.VerificationFor(i.OS)
+	if verification.Command != "" {
+		i.planned[verification.Command] = true
+	}
+	for _, component := range verification.Components {
+		if component.Command != "" {
+			i.planned[component.Command] = true
+		}
+	}
 }
 
 func (i *Installer) planOne(ctx context.Context, spec dependency.Spec) Item {
@@ -273,31 +308,11 @@ func (i *Installer) selectStep(platform dependency.Platform) (*dependency.Step, 
 
 	for index := range platform.Install {
 		step := platform.Install[index]
-		switch step.Method {
-		case dependency.MethodPackageManager, dependency.MethodLocalPackage:
-			if i.Registry.Has(step.Manager) {
-				return &step, ""
-			}
-			lastReason = fmt.Sprintf("%s is not available on this machine", step.Manager)
-		case dependency.MethodLanguagePackage:
-			if i.languageToolAvailable(step.Via) {
-				return &step, ""
-			}
-			lastReason = fmt.Sprintf("%s is not available on this machine", step.Via)
-		case dependency.MethodCommand:
-			if len(step.Command) > 0 && command.Available(i.Runner, step.Command[0]) {
-				return &step, ""
-			}
-			lastReason = fmt.Sprintf("%s is not available on this machine", strings.Join(step.Command, " "))
-		case dependency.MethodArchive, dependency.MethodInstaller:
-			if step.Resolver == "" && step.URLFor(i.Arch) == "" {
-				lastReason = fmt.Sprintf("no download is published for %s", i.Arch)
-				continue
-			}
-			return &step, ""
-		case dependency.MethodBundled, dependency.MethodManual:
+		usable, reason := i.stepAvailable(step, true)
+		if usable {
 			return &step, ""
 		}
+		lastReason = reason
 	}
 
 	if lastReason == "" {
@@ -306,20 +321,66 @@ func (i *Installer) selectStep(platform dependency.Platform) (*dependency.Step, 
 	return nil, lastReason
 }
 
-func (i *Installer) languageToolAvailable(via string) bool {
-	switch via {
-	case "pip":
-		return command.Available(i.Runner, "python3") || command.Available(i.Runner, "python") ||
-			command.Available(i.Runner, "pip3") || command.Available(i.Runner, "pip")
-	case "npm":
-		return command.Available(i.Runner, "npm")
-	case "cargo":
-		return command.Available(i.Runner, "cargo")
-	case "uv":
-		return command.Available(i.Runner, "uv")
+// stepAvailable reports whether this machine can perform a step and, if not,
+// why. While planning, a language package also counts as possible when its
+// tool comes from a dependency planned earlier; by the time it runs, the tool
+// has to be findable.
+func (i *Installer) stepAvailable(step dependency.Step, planning bool) (bool, string) {
+	switch step.Method {
+	case dependency.MethodPackageManager, dependency.MethodLocalPackage:
+		if i.Registry.Has(step.Manager) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("%s is not available on this machine", step.Manager)
+	case dependency.MethodLanguagePackage:
+		if i.languageToolAvailable(step.Via) || (planning && i.languageToolPlanned(step.Via)) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("%s is not available on this machine", step.Via)
+	case dependency.MethodCommand:
+		if len(step.Command) > 0 && command.Available(i.Runner, step.Command[0]) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("%s is not available on this machine", strings.Join(step.Command, " "))
+	case dependency.MethodArchive, dependency.MethodInstaller:
+		if step.Resolver != "" || step.URLFor(i.Arch) != "" {
+			return true, ""
+		}
+		return false, fmt.Sprintf("no download is published for %s", i.Arch)
 	default:
-		return false
+		return true, ""
 	}
+}
+
+// languageTools lists the programs each language package manager can be
+// driven through; any one of them is enough. pip runs as `python -m pip`.
+var languageTools = map[string][]string{
+	"pip":   {"python3", "python", "pip3", "pip"},
+	"npm":   {"npm"},
+	"cargo": {"cargo"},
+	"uv":    {"uv"},
+}
+
+// languageToolAvailable reports whether a language package manager can be run
+// now, including from a directory Bento added earlier in this run.
+func (i *Installer) languageToolAvailable(via string) bool {
+	for _, name := range languageTools[via] {
+		if _, err := i.toolPath(name); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// languageToolPlanned reports whether a dependency planned earlier provides a
+// language package manager.
+func (i *Installer) languageToolPlanned(via string) bool {
+	for _, name := range languageTools[via] {
+		if i.planned[name] {
+			return true
+		}
+	}
+	return false
 }
 
 type noProgress struct{}
