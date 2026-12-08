@@ -40,6 +40,8 @@ jobs:
     # Publishing the GitHub release is the only step that writes.
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -81,10 +83,21 @@ jobs:
           chmod +x scripts/build-release.sh
           ./scripts/build-release.sh "$VERSION"
 
-      - name: Verify the artefacts are static
+      - name: Verify the artefacts
         run: |
-          file dist/bento-linux-amd64 | tee /dev/stderr | grep -q 'statically linked'
+          check="$RUNNER_TEMP/check"
+          mkdir -p "$check"
+          tar -xzf dist/bento-linux-amd64.tar.gz -C "$check"
+          file "$check/bento" | tee /dev/stderr | grep -q 'statically linked'
           echo "Linux binaries are statically linked and need no runtime."
+          # A browser drops the executable bit from a lone downloaded file, and
+          # Finder then opens the binary in TextEdit. The archives keep it.
+          tar -tvzf dist/bento-linux-amd64.tar.gz | tee /dev/stderr | grep -q '^-rwxr-xr-x'
+          zipinfo dist/bento-macos.zip | tee /dev/stderr | grep -q '^-rwxr-xr-x'
+          # One download for every Mac: Apple silicon and Intel.
+          unzip -p dist/bento-macos.zip bento | file - | tee /dev/stderr \
+            | grep -q 'Mach-O universal binary with 2 architectures: \[x86_64.*\[arm64'
+          (cd dist && sha256sum -c checksums.txt)
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -102,24 +115,53 @@ jobs:
           body: |
             ## 🍱 Bento Box ${{ steps.version.outputs.version }}
 
-            Download the binary for your platform, make it executable, and run it.
-            **No Go, Python, Node or any other runtime is required.**
+            ### Install and run
 
-            | Platform | Binary |
-            | --- | --- |
-            | Windows x64 | `bento-windows-amd64.exe` |
-            | Windows ARM64 | `bento-windows-arm64.exe` |
-            | Linux x64 | `bento-linux-amd64` |
-            | Linux ARM64 | `bento-linux-arm64` |
-            | macOS Intel | `bento-darwin-amd64` |
-            | macOS Apple Silicon | `bento-darwin-arm64` |
+            **macOS and Linux**, in Terminal:
 
             ```bash
-            chmod +x ./bento-linux-amd64
-            ./bento-linux-amd64
+            curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | sh
             ```
 
-            Verify your download against `checksums.txt`:
+            Without curl (some Ubuntu and Debian installs):
+
+            ```bash
+            wget -qO- https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.sh | sh
+            ```
+
+            **Windows**, in PowerShell:
+
+            ```powershell
+            irm https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/install.ps1 | iex
+            ```
+
+            Either command downloads the build for your machine, checks it
+            against `checksums.txt`, saves it in `~/.bento/bin` and starts it.
+            **No Go, Python, Node or any other runtime is required.**
+
+            ### Or download it yourself
+
+            | Platform | File | Then |
+            | --- | --- | --- |
+            | macOS (Apple silicon and Intel) | `bento-macos.zip` | Double-click the zip, then the `bento` it unpacks |
+            | Linux x64 | `bento-linux-amd64.tar.gz` | Extract `bento` and double-click it |
+            | Linux ARM64 | `bento-linux-arm64.tar.gz` | Extract `bento` and double-click it |
+            | Windows x64 | `bento-windows-amd64.exe` | Double-click it |
+            | Windows ARM64 | `bento-windows-arm64.exe` | Double-click it |
+
+            Double-clicked, Bento opens in a terminal window and starts:
+            Terminal on macOS, a console window on Windows, and on Linux your
+            desktop's terminal, which Bento opens itself because file managers
+            start programs without one. In a terminal, `./bento` works too.
+
+            These builds are not signed yet, so the first time you open a
+            downloaded Bento, macOS says it cannot verify the developer and
+            Windows SmartScreen says it protected your PC. On macOS, open
+            **System Settings → Privacy & Security** and choose **Open
+            Anyway**; on Windows, choose **More info → Run anyway**. The
+            install commands above avoid both prompts.
+
+            Verify a download against `checksums.txt`:
 
             ```bash
             sha256sum -c checksums.txt --ignore-missing
@@ -127,3 +169,39 @@ jobs:
 
             Not sure? Run it with `--dry-run` first; it will show you exactly
             what it would do and change nothing.
+
+  try-installers:
+    name: Install the published release on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-15-intel runs the Intel half of the universal binary natively.
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+    steps:
+      # What a user runs, against what was just published. The installers are
+      # taken from the tagged commit, which is what main serves once the tag
+      # is on main.
+      - name: install.sh
+        if: runner.os != 'Windows'
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          SCRIPT: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/scripts/install.sh
+        run: |
+          curl -fsSL "$SCRIPT" | BENTO_VERSION="$VERSION" BENTO_NO_RUN=1 sh
+          "$HOME/.bento/bin/bento" --version | tee /dev/stderr | grep -qx "bento $VERSION"
+
+      - name: install.ps1 in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          SCRIPT: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/scripts/install.ps1
+        run: |
+          $env:BENTO_VERSION = $env:VERSION
+          $env:BENTO_NO_RUN = '1'
+          irm $env:SCRIPT | iex
+          $output = & "$HOME\.bento\bin\bento.exe" --version
+          if ($output -ne "bento $env:VERSION") { throw "unexpected output: $output" }
