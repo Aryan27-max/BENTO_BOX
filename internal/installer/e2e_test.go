@@ -61,6 +61,49 @@ func e2eCatalog(withGradle bool) string {
 	return strings.ReplaceAll(deps+"]", `"OS"`, `"`+runtime.GOOS+`"`)
 }
 
+// toolsUnderTest are the programs these tests install. A copy the machine
+// already has must not satisfy verification: Bento rightly keeps a tool that
+// is installed, and GitHub's Ubuntu runners ship Go, Gradle and .NET in
+// /usr/bin itself, so leaving out Homebrew and /usr/local is not enough.
+var toolsUnderTest = []string{"go", "gofmt", "gradle", "node", "nodejs", "npm", "npx", "corepack", "pnpm", "pnpx", "dotnet"}
+
+// freshMachinePath returns a PATH that looks like a fresh machine's: one
+// directory linking to everything in /usr/bin, /bin, /usr/sbin and /sbin
+// except the tools under test. Programs passed in keep are linked first, so
+// they win over a system program of the same name.
+func freshMachinePath(t *testing.T, keep ...string) string {
+	t.Helper()
+	hidden := map[string]bool{}
+	for _, name := range toolsUnderTest {
+		hidden[name] = true
+	}
+	dir := t.TempDir()
+	link := func(name, target string) {
+		path := filepath.Join(dir, name)
+		if _, err := os.Lstat(path); err == nil {
+			return // the first one found wins, as on PATH
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatalf("linking %s: %v", target, err)
+		}
+	}
+	for _, program := range keep {
+		link(filepath.Base(program), program)
+	}
+	for _, system := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+		entries, err := os.ReadDir(system)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !hidden[entry.Name()] {
+				link(entry.Name(), filepath.Join(system, entry.Name()))
+			}
+		}
+	}
+	return dir
+}
+
 func TestE2EArchiveInstallsIntoAnIsolatedHome(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
@@ -68,15 +111,15 @@ func TestE2EArchiveInstallsIntoAnIsolatedHome(t *testing.T) {
 	// Only Bento's own directories may satisfy verification, so a Go or Node
 	// already on this machine cannot make the test pass for it. A JDK stays
 	// visible because Gradle needs one to run.
-	isolated := "/usr/bin:/bin:/usr/sbin:/sbin"
 	java, javaErr := exec.LookPath("java")
+	var keep []string
 	if javaErr == nil {
 		if real, err := filepath.EvalSymlinks(java); err == nil {
 			java = real
 		}
-		isolated = filepath.Dir(java) + ":" + isolated
+		keep = append(keep, java)
 	}
-	t.Setenv("PATH", isolated)
+	t.Setenv("PATH", freshMachinePath(t, keep...))
 
 	loaded, err := catalog.LoadFS(fstest.MapFS{
 		"profiles.json":         {Data: []byte(`[{"id":"core","name":"Core","order":0},{"id":"web","name":"Web","order":1}]`)},
@@ -200,7 +243,7 @@ func TestE2EDotnetFromTheOfficialArchive(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	t.Setenv("PATH", freshMachinePath(t))
 
 	shipped, err := catalog.Load()
 	if err != nil {
