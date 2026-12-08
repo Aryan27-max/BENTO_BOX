@@ -15,15 +15,18 @@ import (
 )
 
 func main() {
-	// Ctrl+C stops Bento between steps rather than killing it mid-install.
-	// The command currently running is given the chance to finish, so a
-	// package manager is never left with a half-written database.
+	// The first Ctrl+C stops Bento in an orderly way: the command that is
+	// running is asked to stop and given a grace period to clean up (so a
+	// package manager is not killed while writing its database), nothing new
+	// is started, and the report still records what happened. A second
+	// Ctrl+C restores the default behaviour and quits immediately.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
 	go func() {
 		<-ctx.Done()
-		fmt.Fprintln(os.Stderr, "\nInterrupted. Finishing the current step, then stopping…")
+		stop()
+		fmt.Fprintln(os.Stderr, "\nInterrupted. Stopping after the current step; press Ctrl+C again to quit immediately.")
 	}()
 
 	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr))

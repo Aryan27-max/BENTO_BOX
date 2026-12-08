@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -25,15 +26,52 @@ type Prompt struct {
 	// Interactive reports whether a person is watching. When false, prompts
 	// fall back to reading a line, and confirmation must come from --yes.
 	Interactive bool
+	// Context, when set, abandons a prompt that is waiting for input once it
+	// is cancelled, so Ctrl+C at a question exits instead of leaving Bento
+	// blocked on a read that will never be answered.
+	Context context.Context
 }
 
-// NewPrompt builds a prompt for the real terminal.
-func NewPrompt(style Style, output io.Writer) *Prompt {
+// NewPrompt builds a prompt for the real terminal. outputFile is the file the
+// prompt is drawn on, which decides whether a person can see it: in --json
+// mode that is stderr, because stdout belongs to the report.
+func NewPrompt(ctx context.Context, style Style, output io.Writer, outputFile *os.File) *Prompt {
 	return &Prompt{
 		Input:       os.Stdin,
 		Output:      output,
 		Style:       style,
-		Interactive: IsTerminal(os.Stdin) && IsTerminal(os.Stdout),
+		Interactive: IsTerminal(os.Stdin) && IsTerminal(outputFile),
+		Context:     ctx,
+	}
+}
+
+// readLine reads one line from the prompt's input, giving up as soon as the
+// prompt's context is cancelled.
+func (p *Prompt) readLine() (string, error) {
+	ctx := p.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", ErrCancelled
+	}
+
+	type answer struct {
+		line string
+		err  error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		line, err := bufio.NewReader(p.Input).ReadString('\n')
+		answers <- answer{line, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(p.Output)
+		return "", ErrCancelled
+	case got := <-answers:
+		return got.line, got.err
 	}
 }
 
@@ -125,8 +163,10 @@ func (p *Prompt) selectByNumber(options []profiles.Profile) (profiles.Profile, e
 	}
 	fmt.Fprintf(p.Output, "\nChoose a profile [1-%d]: ", len(options))
 
-	reader := bufio.NewReader(p.Input)
-	line, err := reader.ReadString('\n')
+	line, err := p.readLine()
+	if errors.Is(err, ErrCancelled) {
+		return profiles.Profile{}, ErrCancelled
+	}
 	if err != nil && strings.TrimSpace(line) == "" {
 		return profiles.Profile{}, ErrCancelled
 	}
@@ -160,8 +200,10 @@ func (p *Prompt) Confirm(question string) (bool, error) {
 	}
 
 	fmt.Fprintf(p.Output, "%s [Y/n] ", question)
-	reader := bufio.NewReader(p.Input)
-	line, err := reader.ReadString('\n')
+	line, err := p.readLine()
+	if errors.Is(err, ErrCancelled) {
+		return false, ErrCancelled
+	}
 	if err != nil && strings.TrimSpace(line) == "" {
 		return false, nil
 	}
@@ -213,8 +255,11 @@ func readKey(reader *bufio.Reader) (key, error) {
 		if reader.Buffered() == 0 {
 			return key{kind: keyCancel}, nil
 		}
+		// Terminals in normal cursor mode send ESC [ A; in application
+		// cursor mode (common under tmux, screen and some SSH clients) they
+		// send ESC O A. Both are arrow keys, not a request to cancel.
 		bracket, err := reader.ReadByte()
-		if err != nil || bracket != '[' {
+		if err != nil || (bracket != '[' && bracket != 'O') {
 			return key{kind: keyCancel}, nil
 		}
 		direction, err := reader.ReadByte()

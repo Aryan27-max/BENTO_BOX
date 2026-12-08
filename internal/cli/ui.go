@@ -48,6 +48,38 @@ func (u *UI) System(system detector.System) {
 		u.field("Privileges", "elevated")
 	}
 	fmt.Fprintln(u.Output)
+
+	if hint := packageManagerHint(system); hint != "" {
+		fmt.Fprintf(u.Output, "%s %s\n\n", u.Style.Yellow(symbolWarn), hint)
+	}
+}
+
+// packageManagerHint explains what to do when the package manager most of a
+// platform's catalog installs through is missing. Without it a fresh Mac
+// shows a plan where nearly everything says "brew is not available", with no
+// word on how to get it. Bento does not install these itself: Homebrew's
+// installer is a script piped into a shell, which Bento never runs.
+func packageManagerHint(system detector.System) string {
+	has := func(names ...string) bool {
+		for _, name := range names {
+			for _, found := range system.PackageManagers {
+				if found == name {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	switch {
+	case system.OS == "darwin" && !has("brew"):
+		return "Homebrew is not installed, and on macOS most tools come from it. Install it from https://brew.sh, then run Bento again."
+	case system.OS == "windows" && !has("winget"):
+		return "winget is not available, and on Windows most tools come from it. Install App Installer from the Microsoft Store (see https://learn.microsoft.com/windows/package-manager/winget/), then run Bento again."
+	case system.OS == "linux" && !has("apt", "dnf", "pacman", "zypper"):
+		return "No supported package manager (apt, dnf, pacman or zypper) was found, so only tools with official downloads can be installed."
+	default:
+		return ""
+	}
 }
 
 func (u *UI) field(name, value string) {
@@ -110,7 +142,7 @@ func (u *UI) Plan(plan installer.Plan) {
 	if plan.NeedsElevation() && !plan.System.Elevated {
 		message := "Some installations need administrator privileges and will prompt for them."
 		if plan.System.OS != "windows" {
-			message = "Some installations need root privileges; Bento will use sudo, which may ask for your password."
+			message = "Some installations need root privileges; sudo will ask for your password once, before anything is installed."
 		}
 		fmt.Fprintf(u.Output, "%s %s\n\n", u.Style.Yellow(symbolWarn), message)
 	}

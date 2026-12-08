@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aryan27-max/bento-box/internal/detector"
 	"github.com/Aryan27-max/bento-box/internal/profiles"
 )
 
@@ -291,5 +292,29 @@ func TestConfirmRefusesWithoutATerminal(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "--yes") {
 		t.Errorf("error = %q, want it to point at --yes", err)
+	}
+}
+
+// TestMissingPackageManagerIsExplained: a fresh Mac has no Homebrew, and the
+// plan would otherwise just list nearly everything as "brew is not
+// available" without saying how to fix it.
+func TestMissingPackageManagerIsExplained(t *testing.T) {
+	cases := []struct {
+		os       string
+		managers []string
+		want     string
+	}{
+		{"darwin", nil, "https://brew.sh"},
+		{"darwin", []string{"brew"}, ""},
+		{"windows", nil, "App Installer"},
+		{"windows", []string{"winget"}, ""},
+		{"linux", []string{"snap"}, "apt, dnf, pacman or zypper"},
+		{"linux", []string{"apt", "snap"}, ""},
+	}
+	for _, tc := range cases {
+		got := packageManagerHint(detector.System{OS: tc.os, PackageManagers: tc.managers})
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s with %v: hint %q, want one mentioning %q", tc.os, tc.managers, got, tc.want)
+		}
 	}
 }

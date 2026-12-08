@@ -177,8 +177,25 @@ func run(ctx context.Context, options Options, ui *UI, loaded *catalog.Catalog, 
 
 	ui.System(system)
 
+	if system.OS == "windows" {
+		// The terminal Bento runs in may have been opened before something
+		// was installed; read PATH as a new terminal would see it, so the
+		// plan reflects what is really on the machine.
+		if err := environment.RefreshProcessPath(); err != nil {
+			logger.Printf("could not refresh PATH from the registry: %v", err)
+		}
+	}
+
+	if warning := sudoUserWarning(system); warning != "" {
+		fmt.Fprintf(ui.Output, "%s %s\n\n", ui.Style.Yellow(symbolWarn), warning)
+	}
+
 	// --- choose a profile ------------------------------------------------
-	prompt := NewPrompt(ui.Style, ui.Output)
+	promptFile := os.Stdout
+	if options.JSON {
+		promptFile = os.Stderr
+	}
+	prompt := NewPrompt(ctx, ui.Style, ui.Output, promptFile)
 
 	profileID := options.Profile
 	if profileID == "" {
@@ -247,6 +264,10 @@ func run(ctx context.Context, options Options, ui *UI, loaded *catalog.Catalog, 
 		}
 	} else if !options.AssumeYes && !options.DryRun {
 		confirmed, err := prompt.Confirm("Continue?")
+		if errors.Is(err, ErrCancelled) {
+			fmt.Fprintf(ui.Output, "%s\n", ui.Style.Dim("Cancelled. Nothing was changed."))
+			return ExitCancelled
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "bento: %v\n", err)
 			return ExitUsage
@@ -259,6 +280,13 @@ func run(ctx context.Context, options Options, ui *UI, loaded *catalog.Catalog, 
 	}
 
 	// --- install ----------------------------------------------------------
+	// Privileged installs run through `sudo -n`, which cannot prompt, so the
+	// password is asked for once here, in the open, before any work starts.
+	if !options.DryRun && system.OS != "windows" && !system.Elevated && plan.NeedsElevation() {
+		stopSudo, _ := privilegeSession(ctx, runner, prompt.Interactive, ui.Output, ui.Style)
+		defer stopSudo()
+	}
+
 	outcomes := engine.Execute(ctx, plan)
 
 	// --- report -----------------------------------------------------------
@@ -294,16 +322,42 @@ func run(ctx context.Context, options Options, ui *UI, loaded *catalog.Catalog, 
 		}
 	}
 
+	interrupted := ctx.Err() != nil
 	if !options.JSON {
-		if report.EnvironmentReady {
+		switch {
+		case interrupted:
+			fmt.Fprintf(ui.Output, "\n%s\n\n", ui.Style.Yellow("Interrupted. Anything not yet attempted was skipped; run Bento again to finish."))
+		case report.EnvironmentReady && report.Summary.Failed > 0:
+			fmt.Fprintf(ui.Output, "\n%s\n\n", ui.Style.Yellow("Your development environment is ready, but some optional tools could not be installed. See the details above."))
+		case report.EnvironmentReady:
 			fmt.Fprintf(ui.Output, "\n%s\n\n", ui.Style.Green("🚀 Your development environment is ready."))
-		} else if report.Summary.Failed > 0 {
+		case report.Summary.Failed > 0:
 			fmt.Fprintf(ui.Output, "\n%s\n\n", ui.Style.Yellow("Some dependencies could not be installed. See the details above."))
 		}
 	}
 
-	if report.Summary.Failed > 0 {
+	switch {
+	case interrupted:
+		return ExitCancelled
+	case report.Summary.Failed > 0:
 		return ExitFailure
+	default:
+		return ExitOK
 	}
-	return ExitOK
+}
+
+// sudoUserWarning explains the trap of running Bento itself under sudo on
+// Linux or macOS: everything Bento manages per user — the shell block, the
+// toolchains under ~/.bento, pip and npm packages — would land in root's home
+// rather than the home of the person who will actually use them.
+func sudoUserWarning(system detector.System) string {
+	if system.OS == "windows" || !system.Elevated {
+		return ""
+	}
+	invoker := os.Getenv("SUDO_USER")
+	if invoker == "" || invoker == "root" {
+		return ""
+	}
+	return fmt.Sprintf("Bento is running under sudo, so per-user tools and environment changes will go to %s, not to %s's home. "+
+		"Run Bento without sudo; it asks for your password itself when an installation needs it.", system.Home, invoker)
 }
