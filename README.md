@@ -34,44 +34,82 @@ Bento is written in Go, but Go is a **build-time** dependency only. Released
 binaries are self-contained: one file, statically linked, no runtime, no
 interpreter, no toolchain.
 
-Download the binary for your platform from the
-[Releases page](https://github.com/Aryan27-max/bento-box/releases), make it
-executable, run it:
+### Install and run
 
-| Platform | Binary |
-| --- | --- |
-| Windows x64 | `bento-windows-amd64.exe` |
-| Windows ARM64 | `bento-windows-arm64.exe` |
-| Linux x64 | `bento-linux-amd64` |
-| Linux ARM64 | `bento-linux-arm64` |
-| macOS Intel | `bento-darwin-amd64` |
-| macOS Apple Silicon | `bento-darwin-arm64` |
+**macOS and Linux**, in Terminal:
 
-**Windows** — PowerShell, in the folder you downloaded to:
+```bash
+curl -fsSL https://raw.githubusercontent.com/Aryan27-max/BENTO_BOX/main/scripts/install.sh | sh
+```
+
+Ubuntu and Debian do not always include curl; `wget` does the same:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/Aryan27-max/BENTO_BOX/main/scripts/install.sh | sh
+```
+
+**Windows**, in PowerShell:
 
 ```powershell
-.\bento-windows-amd64.exe
+irm https://raw.githubusercontent.com/Aryan27-max/BENTO_BOX/main/scripts/install.ps1 | iex
 ```
 
-**Linux** — bash:
+Either command picks the build for your machine from the
+[latest release](https://github.com/Aryan27-max/BENTO_BOX/releases/latest),
+checks it against the release's `checksums.txt`, saves it as
+`~/.bento/bin/bento` (`~\.bento\bin\bento.exe` on Windows) and starts it in
+your terminal. Run that file to start Bento again later. Options for Bento go
+after `sh -s --`:
 
 ```bash
-chmod +x ./bento-linux-amd64
-./bento-linux-amd64
+curl -fsSL https://raw.githubusercontent.com/Aryan27-max/BENTO_BOX/main/scripts/install.sh | sh -s -- --profile web --dry-run
 ```
 
-**macOS** — bash or zsh. macOS quarantines downloaded binaries, so clear the
-attribute once:
+### Or download it yourself
 
-```bash
-chmod +x ./bento-darwin-arm64
-xattr -d com.apple.quarantine ./bento-darwin-arm64
-./bento-darwin-arm64
-```
+From the [Releases page](https://github.com/Aryan27-max/BENTO_BOX/releases):
 
-On every platform, pick the binary matching your architecture: ARM64 machines
-(Windows on ARM, Raspberry Pi and friends, Apple Silicon) need the `arm64`
-build, not the `amd64` one.
+| Platform | File | Then |
+| --- | --- | --- |
+| macOS (Apple silicon and Intel) | `bento-macos.zip` | Double-click the zip, then the `bento` it unpacks |
+| Linux x64 | `bento-linux-amd64.tar.gz` | Open the archive, extract `bento`, double-click it |
+| Linux ARM64 | `bento-linux-arm64.tar.gz` | Open the archive, extract `bento`, double-click it |
+| Windows x64 | `bento-windows-amd64.exe` | Double-click it |
+| Windows ARM64 | `bento-windows-arm64.exe` | Double-click it |
+
+Double-clicked, Bento opens in a terminal window and starts with its profile
+menu, on every platform:
+
+- **macOS** runs it in Terminal. The zip holds one universal binary that runs
+  natively on Apple silicon and Intel Macs.
+- **Windows** opens a console window for it.
+- **Linux** file managers start programs without a terminal, so Bento opens
+  one itself: the one in `$TERMINAL` if you set it, otherwise your default
+  (`xdg-terminal-exec`, or Debian's and Ubuntu's `x-terminal-emulator`),
+  otherwise your desktop's own (Ptyxis, GNOME Console, GNOME Terminal,
+  Konsole, Xfce Terminal, MATE Terminal and others), and failing those,
+  whichever common terminal is installed.
+
+On Windows and Linux, the window Bento opened for itself stays open at the
+end until you press Enter, so the report stays on screen; macOS's Terminal
+keeps its window open by itself. In a terminal, `./bento` works as usual
+(`tar -xzf bento-linux-amd64.tar.gz && ./bento` on Linux).
+
+The macOS and Linux builds come in an archive because a browser drops the
+"executable" permission from a single downloaded file, and macOS then opens
+the program in TextEdit instead of running it. The archives keep it.
+
+The builds are not signed yet. The first time you open a downloaded Bento,
+macOS says it cannot verify the developer: open **System Settings → Privacy &
+Security** and choose **Open Anyway**. Windows SmartScreen may say it
+protected your PC: choose **More info → Run anyway**. The install commands
+above avoid both prompts. Removing them for downloads too needs an Apple
+Developer ID (signing and notarization) and a Windows code-signing
+certificate.
+
+On Linux and Windows, pick the build matching your processor: ARM64 machines
+(Windows on ARM, Raspberry Pi and friends) need `arm64`, not `amd64`. The
+install commands choose for you.
 
 `go run` and `go build` are developer workflows. They are not how anyone is
 meant to use the product. Per-platform end-user instructions, including
@@ -382,7 +420,7 @@ go version go1.25.0 windows/amd64
 **Step 3 — Clone the repository.**
 
 ```powershell
-git clone https://github.com/Aryan27-max/bento-box.git
+git clone https://github.com/Aryan27-max/BENTO_BOX.git bento-box
 ```
 
 **Step 4 — Enter the repository.**
@@ -454,7 +492,7 @@ go version go1.25.0 linux/amd64
 **Step 3 — Clone the repository.**
 
 ```bash
-git clone https://github.com/Aryan27-max/bento-box.git
+git clone https://github.com/Aryan27-max/BENTO_BOX.git bento-box
 ```
 
 **Step 4 — Enter the repository.**
@@ -518,7 +556,7 @@ go version go1.25.0 darwin/arm64
 **Step 3 — Clone the repository.**
 
 ```bash
-git clone https://github.com/Aryan27-max/bento-box.git
+git clone https://github.com/Aryan27-max/BENTO_BOX.git bento-box
 ```
 
 **Step 4 — Enter the repository.**
@@ -546,8 +584,8 @@ go run ./cmd/bento --dry-run
 ```
 
 `--dry-run` changes nothing on your machine. Note that `go run ./cmd/bento` is
-the *developer* workflow; `./bento-darwin-arm64` is the released binary an end
-user downloads. They are not the same thing and the two are documented
+the *developer* workflow; the `bento` in `bento-macos.zip` is the released
+binary an end user downloads. They are not the same thing and the two are documented
 separately.
 
 ### After setup
@@ -602,6 +640,17 @@ Stated plainly, because the alternative is a README that lies:
   Tumbleweed and Leap 15.6, and every Homebrew formula and cask against
   Homebrew. The end-to-end tests above run in CI on Linux and macOS. The other
   profiles have been planned on real machines but not installed end to end.
+- **What has been checked about getting Bento running.** The install command
+  has installed and started the released binary on Ubuntu 20.04, 22.04, 24.04
+  and 25.10, Debian 12 and 13, Fedora 42 and 43, AlmaLinux 9 and 10, Rocky
+  Linux 9, Oracle Linux 9, Amazon Linux 2023, openSUSE Leap 15.6 and
+  Tumbleweed, Arch, Kali and Alpine, on x64 and ARM64. Started the way a
+  file manager starts it, Bento has opened itself in Ptyxis, GNOME Console,
+  GNOME Terminal, Konsole, Xfce Terminal and xterm, chosen the right one from
+  `XDG_CURRENT_DESKTOP`, `xdg-terminal-exec` and `x-terminal-emulator`, and
+  held its window until Enter. These ran on virtual displays, not physical
+  desktops. On macOS, Finder opens the unpacked `bento` in Terminal, and the
+  universal binary runs on Apple silicon and, under Rosetta, as Intel.
 - **Windows has not been run on a real machine.** It is built, vetted and
   unit-tested on every change, and its winget identifiers have been checked
   against the winget-pkgs repository, but the registry, PATH-refresh and winget
@@ -630,6 +679,9 @@ Stated plainly, because the alternative is a README that lies:
   macOS are reported as manual installs with an official link, because no
   reliable automated path exists that Bento is willing to take.
 - Only `amd64` and `arm64` are supported.
+- Alpine Linux uses apk, which Bento does not drive, and musl, which the
+  official Node.js and Flutter downloads do not run on. Bento starts there,
+  but installs little.
 - There is no uninstall command. Bento adds; it does not remove.
 
 ## Contributing

@@ -16,7 +16,7 @@ This launcher is for developing Bento, and building Bento from source needs Go.
 If you only want to *use* Bento, download a release binary instead - it needs
 no Go and no other runtime:
 
-    https://github.com/Aryan27-max/bento-box/releases
+    https://github.com/Aryan27-max/BENTO_BOX/releases
 '@
     exit 1
 }
