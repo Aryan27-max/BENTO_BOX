@@ -15,6 +15,12 @@ import (
 )
 
 func main() {
+	// Double-clicked in a Linux file manager, Bento has no terminal: it opens
+	// one, runs itself there, and this copy is done.
+	if cli.OpenInTerminal(os.Args[1:]) {
+		return
+	}
+
 	// The first Ctrl+C stops Bento in an orderly way: the command that is
 	// running is asked to stop and given a grace period to clean up (so a
 	// package manager is not killed while writing its database), nothing new
@@ -29,5 +35,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "\nInterrupted. Stopping after the current step; press Ctrl+C again to quit immediately.")
 	}()
 
-	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	code := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+
+	// Started by double-clicking bento.exe, Bento has a console window of
+	// its own, which Windows closes the moment Bento exits; so is the window
+	// OpenInTerminal opens on Linux. Keep it open until the report has been
+	// read; Ctrl+C now simply quits. (Calling stop would cancel ctx and
+	// announce an interruption that never came.)
+	signal.Reset(os.Interrupt)
+	cli.HoldWindow(os.Stdin, os.Stdout)
+	os.Exit(code)
 }
